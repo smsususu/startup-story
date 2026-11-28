@@ -128,6 +128,43 @@ export const SPEECH_BUBBLES: Record<CompanyTypeId, TypeSpeechPool> = {
   },
 };
 
+// 事業部長・委任事業向けの吹き出し（過程が見えるように開発フェーズで表示）
+export const DIRECTOR_SPEECH_BUBBLES: {
+  conservative: string[];
+  balanced: string[];
+  aggressive: string[];
+  lowLoyalty: string[];
+  budgetTight: string[];
+} = {
+  conservative: [
+    '部長指示：品質重視で手堅くいこう！',
+    '予算内で無理なく回すのが鉄則だ',
+    '実績のある鉄板構成で確実に獲るぞ',
+    'メンバーの体調も優先して進めるよ',
+  ],
+  balanced: [
+    '部長判断：攻守のバランス重視で行くぞ',
+    '予算枠を活かして着実に伸ばそう！',
+    '現場の声を聞きつつベストな形にしよう',
+    '今月も安定した成長を狙っていくよ',
+  ],
+  aggressive: [
+    '部長方針：攻めの企画で一気にシェア奪取！',
+    '流行と話題性を狙って勝負を賭けるぞ！',
+    '未開拓の組み合わせでホームラン狙いだ',
+    'ライバルを出し抜く勢いで仕上げよう！',
+  ],
+  lowLoyalty: [
+    '他社から役員待遇のオファーが来てる…',
+    'これだけ稼いでるのに独立した方が早いかも',
+    '経営陣は俺の成果を正当評価してるのか？',
+  ],
+  budgetTight: [
+    '今月は予算上限ギリギリ…工夫して乗り切ろう',
+    '採用は見送り。今のメンバーでやり切るぞ！',
+  ],
+};
+
 export const USER_REVIEWS: Record<
   CompanyTypeId,
   { high: { author: string; text: string }[]; mid: { author: string; text: string }[]; low: { author: string; text: string }[] }
@@ -272,6 +309,10 @@ export const HOW_TO_PLAY_SECTIONS = [
   {
     title: '10年経営・ステージ昇格とIPO審査',
     body: '会社のステージ（シード→PMF→急成長→拡大期）は全社合計の業績と年次条件（2/4/6年目）で昇格します。10年目12月末に「IPO審査（全事業評価額＋市場プレゼンス＋全社ブランド）」が開催され、クリア後は開発約22秒の高速モードが解禁されます。',
+  },
+  {
+    title: '事業部長の任命と決裁キュー',
+    body: '開始から12ヶ月以上経過しPMF水準に成長した事業には、自社メンバーを「事業部長」に任命できます。方針（堅実・バランス・積極）と月間予算上限を設定すると、開発スタート時に企画・採用・広告・小トラブルを自動経営します。巨額投資・全社危機・新規事業や売却など社長案件は「決裁」キューに集約されます。',
   },
   {
     title: '忠誠度と競合2社のシェア争奪',

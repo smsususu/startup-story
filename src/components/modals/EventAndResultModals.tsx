@@ -1,5 +1,8 @@
+import { useState } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { COMPANY_TYPES, getSynergyLabel } from '../../game/data/companyTypes';
 import { TUTORIAL_STEPS } from '../../game/data/texts';
+import { DIRECTOR_POLICY_META } from '../../game/directors';
 import {
   PitchOption,
   calculateRunway,
@@ -220,7 +223,10 @@ export function MonthlySettlementModal({
   onClose: () => void;
 }) {
   const rec = state.pendingSettlement;
+  const [tab, setTab] = useState<'summary' | 'details'>('summary');
+  const [expandedBizMap, setExpandedBizMap] = useState<Record<string, boolean>>({});
   if (!rec) return null;
+
   const runway = calculateRunway(state);
   const primary = state.businesses.find((b) => b.isPrimary) ?? state.businesses[0];
   const cfg = COMPANY_TYPES[primary.type];
@@ -237,10 +243,21 @@ export function MonthlySettlementModal({
   const baseSalaries = rec.baseSalaries ?? rec.salaries;
   const socialInsurance = rec.socialInsurance ?? 0;
   const pls = rec.businessPLs ?? [];
+  const directorReports = rec.directorReports ?? [];
+  const reportByBizId = new Map(directorReports.map((r) => [r.businessId, r]));
+
+  const isBizExpanded = (bizId: string, hasReport: boolean): boolean => {
+    if (bizId in expandedBizMap) return expandedBizMap[bizId];
+    return pls.length <= 2 || hasReport;
+  };
+
+  const toggleBizExpanded = (bizId: string, current: boolean) => {
+    setExpandedBizMap((prev) => ({ ...prev, [bizId]: !current }));
+  };
 
   return (
     <ModalFrame
-      title={`${rec.month}ヶ月目 月次決算（簡易PL）`}
+      title={`${rec.month}ヶ月目 月次決算・報告`}
       subtitle={`月末現金 ${rec.endingCash.toLocaleString()}万円`}
       headerBg="#1e1b18"
       canClose={false}
@@ -255,181 +272,392 @@ export function MonthlySettlementModal({
       }
     >
       <div className="flex flex-col gap-3">
-        {/* Simple P&L (簡易PL) */}
-        <div
-          data-testid="simple-pl-card"
-          className="pixel-panel p-3 rounded-lg flex flex-col gap-2 text-[13px]"
-        >
-          <div className="flex items-center justify-between border-b border-stone-300 pb-1">
-            <span className="font-extrabold text-[14px]">簡易PL（損益計算書）</span>
-            <span className="text-[11px] text-stone-600">全{Math.max(1, pls.length)}事業合計</span>
-          </div>
+        {/* Compact 2-Tab Switcher so 4 businesses + director reports stay clean */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            data-testid="settlement-tab-summary"
+            onClick={() => setTab('summary')}
+            className={`min-h-[36px] border-2 border-[#1e1b18] rounded-lg text-[12px] font-extrabold ${
+              tab === 'summary' ? 'bg-[#1e1b18] text-amber-300' : 'bg-white text-stone-700'
+            }`}
+          >
+            全社サマリー
+          </button>
+          <button
+            type="button"
+            data-testid="settlement-tab-details"
+            onClick={() => setTab('details')}
+            className={`min-h-[36px] border-2 border-[#1e1b18] rounded-lg text-[12px] font-extrabold ${
+              tab === 'details' ? 'bg-[#1e1b18] text-amber-300' : 'bg-white text-stone-700'
+            }`}
+          >
+            事業別PL・部長報告({Math.max(1, pls.length)})
+          </button>
+        </div>
 
-          {/* Per-business mini breakdown */}
-          {pls.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              {pls.map((b) => {
-                const bCfg = COMPANY_TYPES[b.businessType];
-                return (
-                  <div
-                    key={b.businessId}
-                    className="p-2 bg-stone-50 border border-stone-300 rounded flex flex-col gap-0.5 text-[12px]"
-                  >
-                    <div className="flex items-center justify-between font-extrabold">
-                      <span style={{ color: bCfg.accentDark }}>{b.businessName}</span>
-                      <span
-                        className={`font-num ${
-                          b.businessProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
-                        }`}
-                      >
-                        事業利益 {b.businessProfit >= 0 ? '+' : ''}
-                        {b.businessProfit.toLocaleString()}万
-                      </span>
-                    </div>
-                    <div className="font-num text-[11px] text-stone-600 flex flex-wrap gap-x-2 gap-y-0.5">
-                      <span>売上 +{b.revenue}</span>
-                      <span>原価 -{b.cogs}</span>
-                      <span>人件費 -{b.laborCost}</span>
-                      <span>広告 -{b.adCost}</span>
-                      <span>家賃 -{b.rent}</span>
-                    </div>
+        {tab === 'summary' && (
+          <div className="flex flex-col gap-3">
+            {/* Director Report Quick Callout */}
+            {directorReports.length > 0 && (
+              <button
+                type="button"
+                data-testid="settlement-jump-director-reports"
+                onClick={() => setTab('details')}
+                className="w-full p-2.5 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-700 rounded-lg text-left flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-[12px] font-extrabold text-emerald-950">
+                    事業部長からの月次報告が {directorReports.length}件 届いています
                   </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Company-wide P&L Summary */}
-          <div className="flex flex-col gap-1 pt-1 border-t border-stone-200">
-            <div className="flex justify-between">
-              <span>全社売上（定常{rec.recurringRevenue}＋初動{rec.productRevenue}）</span>
-              <span className="font-num font-bold text-emerald-700">
-                +{rec.revenue.toLocaleString()}万
-              </span>
-            </div>
-            <div className="flex justify-between text-stone-700">
-              <span>原価（仕入・インフラ費）</span>
-              <span className="font-num font-bold text-red-700">
-                -{rec.cogsAndInventory.toLocaleString()}万
-              </span>
-            </div>
-            <div className="flex justify-between text-stone-700">
-              <span>
-                人件費
-                <span className="text-[11px] text-stone-500 ml-1">
-                  (給与{baseSalaries}＋社保15% {socialInsurance})
+                  <div className="text-[11px] font-bold text-emerald-800 truncate">
+                    {directorReports
+                      .map((r) => `${r.businessName}(予算${r.budgetSpent}/${r.budgetCap}万)`)
+                      .join(' ／ ')}
+                  </div>
+                </div>
+                <span className="text-[11px] font-extrabold text-emerald-900 shrink-0">
+                  詳細を見る →
                 </span>
-              </span>
-              <span className="font-num font-bold text-red-700">-{rec.salaries.toLocaleString()}万</span>
-            </div>
-            <div className="flex justify-between text-stone-700">
-              <span>広告費 ／ 拠点家賃</span>
-              <span className="font-num font-bold text-red-700">
-                -{rec.adCost}万 ／ -{rec.rent}万
-              </span>
-            </div>
-            <div className="border-t-2 border-[#1e1b18] mt-1 pt-1.5 flex justify-between text-[15px] font-extrabold">
-              <span>今月の全社営業利益</span>
-              <span className={`font-num ${rec.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
-                {rec.netProfit >= 0 ? '+' : ''}
-                {rec.netProfit.toLocaleString()}万円
-              </span>
-            </div>
-          </div>
+              </button>
+            )}
 
-          <div className="text-[11px] text-stone-500 leading-snug pt-0.5">
-            ※人件費は給与に会社負担の社会保険料等（+15%）を加えた金額です。
-          </div>
-        </div>
-
-        {/* Profit vs Cash Separation Card (利益と現金の違い) */}
-        <div
-          data-testid="profit-vs-cash-card"
-          className="p-3 bg-sky-50 border-2 border-[#1e1b18] rounded-lg flex flex-col gap-1.5 text-[12px]"
-        >
-          <div className="font-extrabold text-[13px] text-sky-950">
-            利益と現金のズレ（キャッシュフロー）
-          </div>
-          <div className="grid grid-cols-2 gap-2 text-center">
-            <div className="p-2 bg-white border border-stone-300 rounded">
-              <div className="text-[11px] text-stone-600">今月の営業利益</div>
-              <div
-                className={`font-num text-[15px] font-extrabold ${
-                  rec.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
-                }`}
-              >
-                {rec.netProfit >= 0 ? '+' : ''}
-                {rec.netProfit.toLocaleString()}万
-              </div>
-            </div>
-            <div className="p-2 bg-white border border-sky-500 rounded">
-              <div className="text-[11px] text-sky-900 font-bold">今月の現金増減</div>
-              <div
-                className={`font-num text-[15px] font-extrabold ${
-                  cashChange >= 0 ? 'text-emerald-700' : 'text-red-700'
-                }`}
-              >
-                {cashChange >= 0 ? '+' : ''}
-                {cashChange.toLocaleString()}万
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center justify-between text-stone-700 font-num pt-0.5">
-            <span>先月の売掛回収：+{receivableCollected.toLocaleString()}万</span>
-            <span>翌月入金の売掛：-{newReceivable.toLocaleString()}万</span>
-          </div>
-          <div className="text-[11px] font-bold text-red-800 bg-red-50 border border-red-300 rounded px-2 py-1 leading-snug">
-            ※売掛金は翌月に入金されます。利益が黒字でも手元の現金が0以下になると倒産（黒字倒産）になります。
-          </div>
-        </div>
-
-        {/* Cash Burn Rate, Runway & Company Customers */}
-        <div className="grid grid-cols-3 gap-1.5 text-center">
-          <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg">
-            <div className="text-[11px] text-stone-600">現金消費</div>
+            {/* Simple P&L (簡易PL) */}
             <div
-              className={`font-num text-[14px] font-bold ${
-                rec.burnRate > 0 ? 'text-red-700' : 'text-emerald-700'
-              }`}
+              data-testid="simple-pl-card"
+              className="pixel-panel p-3 rounded-lg flex flex-col gap-2 text-[13px]"
             >
-              {rec.burnRate > 0 ? `-${rec.burnRate.toLocaleString()}万` : '増加(0万)'}
-            </div>
-          </div>
-          <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg">
-            <div className="text-[11px] text-stone-600">ランウェイ</div>
-            <div className="font-num text-[14px] font-bold">
-              {runway.isProfitable ? '黒字推移' : `${runway.months?.toFixed(1)}ヶ月`}
-            </div>
-          </div>
-          <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg">
-            <div className="text-[11px] text-stone-600 truncate">全社顧客</div>
-            <div className="font-num text-[14px] font-bold">{rec.customers.toLocaleString()}</div>
-          </div>
-        </div>
+              <div className="flex items-center justify-between border-b border-stone-300 pb-1">
+                <span className="font-extrabold text-[14px]">簡易PL（損益計算書）</span>
+                <span className="text-[11px] text-stone-600">全{Math.max(1, pls.length)}事業合計</span>
+              </div>
 
-        {/* 100% Market Share Horizontal Bar Chart */}
-        <MarketShareBar
-          companyName={state.companyName}
-          playerShare={displayPlayerShare}
-          competitors={shareCompetitors}
-          accentColor={cfg.accentColor}
-        />
+              <div className="flex flex-col gap-1">
+                <div className="flex justify-between">
+                  <span>全社売上（定常{rec.recurringRevenue}＋初動{rec.productRevenue}）</span>
+                  <span className="font-num font-bold text-emerald-700">
+                    +{rec.revenue.toLocaleString()}万
+                  </span>
+                </div>
+                <div className="flex justify-between text-stone-700">
+                  <span>原価（仕入・インフラ費）</span>
+                  <span className="font-num font-bold text-red-700">
+                    -{rec.cogsAndInventory.toLocaleString()}万
+                  </span>
+                </div>
+                <div className="flex justify-between text-stone-700">
+                  <span>
+                    人件費
+                    <span className="text-[11px] text-stone-500 ml-1">
+                      (給与{baseSalaries}＋社保15% {socialInsurance})
+                    </span>
+                  </span>
+                  <span className="font-num font-bold text-red-700">-{rec.salaries.toLocaleString()}万</span>
+                </div>
+                <div className="flex justify-between text-stone-700">
+                  <span>広告費 ／ 拠点家賃</span>
+                  <span className="font-num font-bold text-red-700">
+                    -{rec.adCost}万 ／ -{rec.rent}万
+                  </span>
+                </div>
+                <div className="border-t-2 border-[#1e1b18] mt-1 pt-1.5 flex justify-between text-[15px] font-extrabold">
+                  <span>今月の全社営業利益</span>
+                  <span className={`font-num ${rec.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                    {rec.netProfit >= 0 ? '+' : ''}
+                    {rec.netProfit.toLocaleString()}万円
+                  </span>
+                </div>
+              </div>
 
-        {/* Competitor Breaking News & Impact */}
-        {rec.competitorHeadline && (
-          <div className="p-2.5 bg-amber-50 border-2 border-[#1e1b18] rounded-lg text-[12px] leading-snug">
-            <div className="font-extrabold text-[#1e1b18]">{rec.competitorHeadline}</div>
-            {rec.competitorCustomerImpact && rec.competitorCustomerImpact < 0 && (
-              <div className="font-bold text-red-700 mt-1">
-                競合の攻勢により、第1事業の既存{cfg.customerLabel}が
-                {Math.abs(rec.competitorCustomerImpact).toLocaleString()}
-                {cfg.customerUnit}流出しました。
+              <div className="text-[11px] text-stone-500 leading-snug pt-0.5">
+                ※人件費は給与に会社負担の社会保険料等（+15%）を加えた金額です。
+              </div>
+            </div>
+
+            {/* Profit vs Cash Separation Card (利益と現金の違い) */}
+            <div
+              data-testid="profit-vs-cash-card"
+              className="p-3 bg-sky-50 border-2 border-[#1e1b18] rounded-lg flex flex-col gap-1.5 text-[12px]"
+            >
+              <div className="font-extrabold text-[13px] text-sky-950">
+                利益と現金のズレ（キャッシュフロー）
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-center">
+                <div className="p-2 bg-white border border-stone-300 rounded">
+                  <div className="text-[11px] text-stone-600">今月の営業利益</div>
+                  <div
+                    className={`font-num text-[15px] font-extrabold ${
+                      rec.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {rec.netProfit >= 0 ? '+' : ''}
+                    {rec.netProfit.toLocaleString()}万
+                  </div>
+                </div>
+                <div className="p-2 bg-white border border-sky-500 rounded">
+                  <div className="text-[11px] text-sky-900 font-bold">今月の現金増減</div>
+                  <div
+                    className={`font-num text-[15px] font-extrabold ${
+                      cashChange >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {cashChange >= 0 ? '+' : ''}
+                    {cashChange.toLocaleString()}万
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-stone-700 font-num pt-0.5">
+                <span>先月の売掛回収：+{receivableCollected.toLocaleString()}万</span>
+                <span>翌月入金の売掛：-{newReceivable.toLocaleString()}万</span>
+              </div>
+              <div className="text-[11px] font-bold text-red-800 bg-red-50 border border-red-300 rounded px-2 py-1 leading-snug">
+                ※売掛金は翌月に入金されます。利益が黒字でも手元の現金が0以下になると倒産（黒字倒産）になります。
+              </div>
+            </div>
+
+            {/* Cash Burn Rate, Runway & Company Customers */}
+            <div className="grid grid-cols-3 gap-1.5 text-center">
+              <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg">
+                <div className="text-[11px] text-stone-600">現金消費</div>
+                <div
+                  className={`font-num text-[14px] font-bold ${
+                    rec.burnRate > 0 ? 'text-red-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {rec.burnRate > 0 ? `-${rec.burnRate.toLocaleString()}万` : '増加(0万)'}
+                </div>
+              </div>
+              <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg">
+                <div className="text-[11px] text-stone-600">ランウェイ</div>
+                <div className="font-num text-[14px] font-bold">
+                  {runway.isProfitable ? '黒字推移' : `${runway.months?.toFixed(1)}ヶ月`}
+                </div>
+              </div>
+              <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg">
+                <div className="text-[11px] text-stone-600 truncate">全社顧客</div>
+                <div className="font-num text-[14px] font-bold">{rec.customers.toLocaleString()}</div>
+              </div>
+            </div>
+
+            {/* 100% Market Share Horizontal Bar Chart */}
+            <MarketShareBar
+              companyName={state.companyName}
+              playerShare={displayPlayerShare}
+              competitors={shareCompetitors}
+              accentColor={cfg.accentColor}
+            />
+
+            {/* Competitor Breaking News & Impact */}
+            {rec.competitorHeadline && (
+              <div className="p-2.5 bg-amber-50 border-2 border-[#1e1b18] rounded-lg text-[12px] leading-snug">
+                <div className="font-extrabold text-[#1e1b18]">{rec.competitorHeadline}</div>
+                {rec.competitorCustomerImpact && rec.competitorCustomerImpact < 0 && (
+                  <div className="font-bold text-red-700 mt-1">
+                    競合の攻勢により、第1事業の既存{cfg.customerLabel}が
+                    {Math.abs(rec.competitorCustomerImpact).toLocaleString()}
+                    {cfg.customerUnit}流出しました。
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
+
+        {tab === 'details' && (
+          <div className="flex flex-col gap-2" data-testid="settlement-business-details">
+            {pls.map((b) => {
+              const bCfg = COMPANY_TYPES[b.businessType];
+              const report = reportByBizId.get(b.businessId);
+              const expanded = isBizExpanded(b.businessId, Boolean(report));
+              return (
+                <div
+                  key={b.businessId}
+                  className="pixel-panel rounded-lg overflow-hidden border-2 border-[#1e1b18]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleBizExpanded(b.businessId, expanded)}
+                    className="w-full px-3 py-2 bg-stone-50 hover:bg-stone-100 flex items-center justify-between gap-2 text-left"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[13px] font-extrabold" style={{ color: bCfg.accentDark }}>
+                          {b.businessName}
+                        </span>
+                        {report && (
+                          <span className="px-1.5 py-0.5 bg-emerald-100 border border-emerald-500 rounded text-[10px] font-extrabold text-emerald-900">
+                            {report.directorName}部長
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-num text-[11px] font-bold text-stone-600 mt-0.5">
+                        売上 +{b.revenue}万 ／ 事業利益{' '}
+                        <span className={b.businessProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}>
+                          {b.businessProfit >= 0 ? '+' : ''}
+                          {b.businessProfit}万
+                        </span>
+                      </div>
+                    </div>
+                    {expanded ? (
+                      <ChevronUp className="w-4 h-4 text-stone-600 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-stone-600 shrink-0" />
+                    )}
+                  </button>
+
+                  {expanded && (
+                    <div className="p-3 bg-white border-t border-stone-200 flex flex-col gap-2 text-[12px]">
+                      {/* Mini Business P&L */}
+                      <div className="font-num text-[11px] text-stone-700 flex flex-wrap gap-x-2.5 gap-y-1 p-2 bg-stone-50 border border-stone-200 rounded">
+                        <span>売上 +{b.revenue}万</span>
+                        <span>原価 -{b.cogs}万</span>
+                        <span>人件費 -{b.laborCost}万</span>
+                        <span>広告 -{b.adCost}万</span>
+                        <span>家賃 -{b.rent}万</span>
+                      </div>
+
+                      {/* Director Monthly Report */}
+                      {report ? (
+                        <div
+                          data-testid="director-monthly-report"
+                          className="p-2.5 bg-emerald-50/70 border border-emerald-400 rounded-lg flex flex-col gap-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-extrabold text-emerald-950">
+                              部長報告：{report.directorName}（
+                              {report.directorStyleLabel}・
+                              {DIRECTOR_POLICY_META[report.policy].label}）
+                            </span>
+                            <span
+                              data-testid="director-budget-usage"
+                              className="font-num font-extrabold text-[11px] px-1.5 py-0.5 bg-white border border-emerald-500 rounded text-emerald-900 shrink-0"
+                            >
+                              予算 {report.budgetSpent}/{report.budgetCap}万
+                            </span>
+                          </div>
+
+                          {report.plannedProjectName && (
+                            <div className="text-[11px] text-[#1e1b18] leading-snug">
+                              <span className="font-extrabold">企画実行：</span>
+                              {report.plannedProjectName}
+                              {report.planReason && (
+                                <span className="text-stone-600 block mt-0.5">
+                                  理由：{report.planReason}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {report.hiredMemberName && (
+                            <div className="text-[11px] text-[#1e1b18]">
+                              <span className="font-extrabold">採用：</span>
+                              {report.hiredMemberName}を予算内で採用
+                            </div>
+                          )}
+
+                          {report.adPlanChangedTo && (
+                            <div className="text-[11px] text-[#1e1b18]">
+                              <span className="font-extrabold">広告：</span>
+                              {report.adPlanChangedTo}へ調整
+                            </div>
+                          )}
+
+                          {report.minorEventHandled && (
+                            <div className="text-[11px] text-sky-900 bg-sky-50 border border-sky-300 rounded px-2 py-1 font-bold">
+                              現場対処：{report.minorEventHandled}
+                            </div>
+                          )}
+
+                          {report.budgetShortageNote && (
+                            <div
+                              data-testid="director-budget-shortage"
+                              className="text-[11px] text-amber-900 bg-amber-50 border border-amber-400 rounded px-2 py-1 font-bold"
+                            >
+                              予算メモ：{report.budgetShortageNote}
+                            </div>
+                          )}
+
+                          {report.loyaltyWarning && (
+                            <div className="text-[11px] text-red-900 bg-red-50 border border-red-400 rounded px-2 py-1 font-extrabold">
+                              忠誠警告：{report.loyaltyWarning}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-stone-500">
+                          今月は社長の直轄（手動）で運営しました。
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </ModalFrame>
+  );
+}
+
+export function PendingApprovalConfirmModal({
+  pendingCount,
+  onOpenApproval,
+  onProceedAnyway,
+  onCancel,
+}: {
+  pendingCount: number;
+  onOpenApproval: () => void;
+  onProceedAnyway: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div
+      data-testid="pending-approval-confirm"
+      className="absolute inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="未処理の決裁確認"
+    >
+      <div className="w-full max-w-[360px] pixel-panel rounded-xl overflow-hidden">
+        <div className="bg-rose-700 text-white px-4 py-2.5 flex items-center justify-between">
+          <span className="font-pixel text-[15px] font-bold">未処理の決裁があります</span>
+          <span className="font-num text-[12px] font-extrabold bg-black/25 px-2 py-0.5 rounded">
+            残り{pendingCount}件
+          </span>
+        </div>
+        <div className="p-4 flex flex-col gap-3">
+          <p className="text-[13px] font-bold text-[#1e1b18] leading-relaxed">
+            決裁キューに重要な案件が <span className="font-num text-rose-700">{pendingCount}件</span> 残っています。このまま開発スタートして月を進めますか？
+          </p>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              data-testid="confirm-open-approval-btn"
+              onClick={onOpenApproval}
+              className="pixel-btn w-full min-h-[44px] bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[14px] font-extrabold"
+            >
+              決裁キューを確認する
+            </button>
+            <button
+              type="button"
+              data-testid="confirm-proceed-dev-btn"
+              onClick={onProceedAnyway}
+              className="pixel-btn w-full min-h-[42px] bg-amber-300 hover:bg-amber-400 text-[#1e1b18] rounded-lg text-[13px] font-extrabold"
+            >
+              このまま開発スタート
+            </button>
+            <button
+              type="button"
+              onClick={onCancel}
+              className="min-h-[34px] text-[12px] font-bold text-stone-600 hover:text-[#1e1b18]"
+            >
+              キャンセル
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 

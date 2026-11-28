@@ -53,9 +53,20 @@ import {
   PersonalityId,
   ReleasedProduct,
   StockLotLevel,
+  ApprovalQueueItem,
+  DirectorMonthlyReport,
+  DirectorPolicy,
 } from './types';
+import {
+  BusinessMaturityStatus,
+  executeDirectorAutoManagement,
+  generateMonthlyApprovalItems,
+  getBusinessDirectorMember,
+  getBusinessMaturityStatus,
+  isBusinessDelegatedActive,
+} from './directors';
 
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 export const SAVE_STORAGE_KEY = 'startup_ichidaiki_save_v1';
 export const NGPLUS_STORAGE_KEY = 'startup_ichidaiki_ngplus_v1';
 
@@ -136,6 +147,26 @@ export function getTotalMemberCount(state: GameState): number {
 
 export function hasAnyQueuedProject(state: GameState): boolean {
   return state.businesses.some((b) => b.activeProjects.length > 0);
+}
+
+export function hasAnyActiveDelegatedBusiness(state: GameState): boolean {
+  return state.businesses.some((b) => isBusinessDelegatedActive(b));
+}
+
+export function canStartDevelopmentPhase(state: GameState): boolean {
+  return hasAnyQueuedProject(state) || hasAnyActiveDelegatedBusiness(state);
+}
+
+export function getBusinessMaturity(state: GameState, businessId: string): BusinessMaturityStatus | null {
+  const biz = state.businesses.find((b) => b.id === businessId);
+  if (!biz) return null;
+  const estRecurring = estimateBusinessRecurringRevenue(biz, state);
+  return getBusinessMaturityStatus(biz, state, estRecurring);
+}
+
+export function calculateBusinessSalePrice(biz: BusinessUnit, state: GameState): number {
+  const val = calculateBusinessValuation(biz, state);
+  return Math.max(200, Math.round(val * 0.85));
 }
 
 export function getMaxBusinessCount(state: GameState): number {
@@ -349,6 +380,11 @@ export function launchNewBusiness(state: GameState, type: CompanyTypeId): GameSt
     lastMonthRevenue: 0,
     lastMonthProfit: 0,
     lastMonthCashFlow: 0,
+    director: null,
+    directorPolicy: 'balanced',
+    monthlyBudgetCap: 150,
+    delegationPaused: false,
+    lastDirectorReport: null,
   };
 
   let nextState: GameState = syncActiveBusinessMirrors({
@@ -465,6 +501,30 @@ function sanitizeBusinessUnit(rawBiz: Partial<BusinessUnit>, idx: number, year: 
     lastMonthRevenue: typeof rawBiz.lastMonthRevenue === 'number' ? rawBiz.lastMonthRevenue : 0,
     lastMonthProfit: typeof rawBiz.lastMonthProfit === 'number' ? rawBiz.lastMonthProfit : 0,
     lastMonthCashFlow: typeof rawBiz.lastMonthCashFlow === 'number' ? rawBiz.lastMonthCashFlow : 0,
+    director:
+      rawBiz.director &&
+      typeof rawBiz.director.memberId === 'string' &&
+      members.some((m) => m.id === rawBiz.director!.memberId && !m.isFounder)
+        ? {
+            memberId: rawBiz.director.memberId,
+            appointedMonth:
+              typeof rawBiz.director.appointedMonth === 'number'
+                ? rawBiz.director.appointedMonth
+                : 1,
+          }
+        : null,
+    directorPolicy:
+      rawBiz.directorPolicy === 'conservative' ||
+      rawBiz.directorPolicy === 'balanced' ||
+      rawBiz.directorPolicy === 'aggressive'
+        ? rawBiz.directorPolicy
+        : 'balanced',
+    monthlyBudgetCap:
+      typeof rawBiz.monthlyBudgetCap === 'number' && !Number.isNaN(rawBiz.monthlyBudgetCap)
+        ? clamp(Math.round(rawBiz.monthlyBudgetCap), 0, 1000)
+        : 150,
+    delegationPaused: Boolean(rawBiz.delegationPaused),
+    lastDirectorReport: rawBiz.lastDirectorReport ?? null,
   };
 }
 
@@ -644,6 +704,8 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     consecutiveProfitMonths:
       typeof raw.consecutiveProfitMonths === 'number' ? raw.consecutiveProfitMonths : 0,
     recentLog: Array.isArray(raw.recentLog) ? raw.recentLog : [],
+    approvalQueue: Array.isArray(raw.approvalQueue) ? raw.approvalQueue : [],
+    lastApprovalOutcome: raw.lastApprovalOutcome ?? null,
   };
 
   return syncActiveBusinessMirrors(migrated);
@@ -726,6 +788,11 @@ export function createInitialGameState(
     lastMonthRevenue: 0,
     lastMonthProfit: 0,
     lastMonthCashFlow: 0,
+    director: null,
+    directorPolicy: 'balanced',
+    monthlyBudgetCap: 150,
+    delegationPaused: false,
+    lastDirectorReport: null,
   };
 
   const state: GameState = {
@@ -798,6 +865,8 @@ export function createInitialGameState(
     recentLog: [
       `${finalCompanyName}を起業！第1事業「${primaryBusiness.name}」から10年目12月末のIPO審査を目指しましょう。`,
     ],
+    approvalQueue: [],
+    lastApprovalOutcome: null,
   };
 
   return applyFameUnlocks(syncActiveBusinessMirrors(state));
@@ -1282,11 +1351,53 @@ export function startProject(
   return shouldLaunch ? beginDevelopmentPhase(nextBase) : nextBase;
 }
 
-export function beginDevelopmentPhase(state: GameState): GameState {
-  if (!hasAnyQueuedProject(state)) return state;
+export function beginDevelopmentPhase(state: GameState, rng: RngFn = Math.random): GameState {
+  if (!canStartDevelopmentPhase(state)) return state;
 
-  const allMembers = state.businesses.flatMap((b) => b.members);
-  const allProjects = state.businesses.flatMap((b) => b.activeProjects);
+  // Execute autonomous management for every actively delegated business with no manual project queued
+  let workingState = state;
+  let directorBugRiskDelta = 0;
+  const directorLogs: string[] = [];
+
+  for (const biz of workingState.businesses) {
+    if (!isBusinessDelegatedActive(biz) || biz.activeProjects.length > 0) continue;
+
+    const availA = getAvailableAxisA(workingState, biz.type);
+    const availB = getAvailableAxisB(workingState, biz.type);
+    const maxMembers = getMaxMembers(workingState, biz);
+    const unlockedAdPlans = AD_PLANS.filter((p) => isAdPlanUnlocked(workingState, p.id));
+
+    const autoRes = executeDirectorAutoManagement({
+      state: workingState,
+      biz,
+      maxMembers,
+      availA,
+      availB,
+      unlockedAdPlans,
+      rng,
+    });
+
+    directorBugRiskDelta += autoRes.bugRiskDelta;
+    const nextRecruited = autoRes.hiredCandidateId
+      ? [...workingState.recruitedIds, autoRes.hiredCandidateId]
+      : workingState.recruitedIds;
+
+    workingState = syncActiveBusinessMirrors({
+      ...workingState,
+      cash: Math.max(0, workingState.cash - autoRes.cashSpent),
+      recruitedIds: nextRecruited,
+      businesses: workingState.businesses.map((b) => (b.id === biz.id ? autoRes.updatedBiz : b)),
+    });
+
+    directorLogs.push(
+      `【部長自動経営】${biz.name}（${autoRes.report.directorName}部長）：「${autoRes.report.plannedProjectName}」起案（予算消化 ${autoRes.report.budgetSpent}/${autoRes.report.budgetCap}万）`,
+    );
+  }
+
+  if (!hasAnyQueuedProject(workingState)) return workingState;
+
+  const allMembers = workingState.businesses.flatMap((b) => b.members);
+  const allProjects = workingState.businesses.flatMap((b) => b.activeProjects);
 
   const avgFatigue =
     allMembers.reduce((sum, m) => sum + m.fatigue, 0) / Math.max(1, allMembers.length);
@@ -1295,22 +1406,23 @@ export function beginDevelopmentPhase(state: GameState): GameState {
     (m) => m.personality === 'perfectionist' && m.restingMonths === 0,
   );
 
-  let bugRisk = 0.2 + (avgFatigue / 100) * 0.16;
+  let bugRisk = 0.2 + (avgFatigue / 100) * 0.16 + directorBugRiskDelta;
   if (hasDeathMarch) bugRisk += 0.14;
   if (hasPerfectionist) bugRisk -= 0.08;
   bugRisk = clamp(Math.round(bugRisk * 100) / 100, 0.05, 0.6);
 
   return {
-    ...state,
+    ...workingState,
     phase: 'developing',
     monthElapsedSec: 0,
     devInterventionsLeft: 2,
     bugRisk,
     activeModal: null,
     recentLog: [
-      `${state.month}ヶ月目の開発フェーズ開始！（バグ発生リスク ${Math.round(bugRisk * 100)}%）`,
-      ...state.recentLog.slice(0, 14),
-    ],
+      `${workingState.month}ヶ月目の開発フェーズ開始！（バグ発生リスク ${Math.round(bugRisk * 100)}%）`,
+      ...directorLogs,
+      ...workingState.recentLog.slice(0, 14),
+    ].slice(0, 18),
   };
 }
 
@@ -2131,6 +2243,21 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
   const activeBizAfter =
     nextBusinesses.find((b) => b.id === state.activeBusinessId) ?? nextBusinesses[0];
 
+  const directorReports: DirectorMonthlyReport[] = nextBusinesses
+    .filter((b) => b.lastDirectorReport && b.lastDirectorReport.month === state.month)
+    .map((b) => {
+      const rep = b.lastDirectorReport!;
+      const dir = getBusinessDirectorMember(b);
+      const updatedLoyaltyWarning =
+        dir && dir.loyalty <= 45
+          ? `要注意：${dir.name}部長の忠誠度が${dir.loyalty}に低下中！引き抜き・独立のリスクが高まっています。`
+          : rep.loyaltyWarning;
+      return {
+        ...rep,
+        loyaltyWarning: updatedLoyaltyWarning,
+      };
+    });
+
   const record: MonthlyRecord = {
     month: state.month,
     revenue: totalRevenue,
@@ -2158,6 +2285,7 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     competitorShares: primaryCompShares,
     competitorHeadline: primaryHeadline || activeBizAfter.industryNews,
     competitorCustomerImpact: primaryCustomerImpact,
+    directorReports,
   };
 
   // Check funding milestone
@@ -2336,7 +2464,7 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     }
   }
 
-  let nextState: GameState = syncActiveBusinessMirrors({
+  const preApprovalState: GameState = syncActiveBusinessMirrors({
     ...state,
     month: nextMonth,
     phase: 'decision',
@@ -2369,6 +2497,20 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     eventQueue: state.activeModal ? [...queue, 'settlement'] : queue,
     recentLog: [primaryHeadline || activeBizAfter.industryNews, ...logs].slice(0, 16),
   });
+
+  // Roll high-stakes approval queue items (Large Investments / Company Crises / Director Crises)
+  const newApprovals: ApprovalQueueItem[] = generateMonthlyApprovalItems(preApprovalState, rng);
+  let nextState: GameState =
+    newApprovals.length > 0
+      ? {
+          ...preApprovalState,
+          approvalQueue: [...preApprovalState.approvalQueue, ...newApprovals].slice(0, 6),
+          recentLog: [
+            `【決裁起案】${newApprovals[0].title}`,
+            ...preApprovalState.recentLog.slice(0, 15),
+          ],
+        }
+      : preApprovalState;
 
   nextState = applyFameUnlocks(nextState);
   nextState = evaluateStageAndAchievements(nextState);
@@ -2622,6 +2764,7 @@ export function resolveEventChoice(
       return {
         ...b,
         members: b.members.filter((m) => m.id !== eff.leaveMemberId),
+        director: b.director?.memberId === eff.leaveMemberId ? null : b.director,
       };
     });
     if (eff.transferToCompetitorId && leaving) {
@@ -2828,6 +2971,7 @@ export function dismissMember(state: GameState, memberId: string): GameState {
     (biz) => ({
       ...biz,
       members: biz.members.filter((m) => m.id !== memberId),
+      director: biz.director?.memberId === memberId ? null : biz.director,
       activeProjects: biz.activeProjects.map((p) => {
         const nextAssigned = { ...p.assignedIds };
         (Object.keys(nextAssigned) as MemberRole[]).forEach((role) => {
@@ -2837,6 +2981,284 @@ export function dismissMember(state: GameState, memberId: string): GameState {
       }),
     }),
   );
+}
+
+// ============================================================
+// 事業部長・決裁キュー操作 (CEO Actions)
+// ============================================================
+
+export function appointDirector(
+  state: GameState,
+  businessId: string,
+  memberId: string,
+  policy?: DirectorPolicy,
+  budgetCap?: number,
+): GameState {
+  const targetBiz = state.businesses.find((b) => b.id === businessId);
+  if (!targetBiz) return state;
+
+  const maturity = getBusinessMaturity(state, businessId);
+  if (!maturity || !maturity.eligible) return state;
+
+  // Locate candidate across all businesses (same-business preferred, transfer allowed)
+  let sourceBiz: BusinessUnit | null = null;
+  let candidate: Member | null = null;
+  for (const b of state.businesses) {
+    const found = b.members.find((m) => m.id === memberId && !m.isFounder);
+    if (found) {
+      sourceBiz = b;
+      candidate = found;
+      break;
+    }
+  }
+  if (!sourceBiz || !candidate) return state;
+
+  // Don't leave another business with 0 members on transfer
+  if (sourceBiz.id !== targetBiz.id && sourceBiz.members.length <= 1) return state;
+
+  const nextBusinesses = state.businesses.map((b) => {
+    if (b.id === sourceBiz!.id && sourceBiz!.id !== targetBiz.id) {
+      return {
+        ...b,
+        members: b.members.filter((m) => m.id !== memberId),
+        director: b.director?.memberId === memberId ? null : b.director,
+      };
+    }
+    if (b.id === targetBiz.id) {
+      const nextMembers =
+        sourceBiz!.id === targetBiz.id ? b.members : [...b.members, candidate!];
+      return {
+        ...b,
+        members: nextMembers,
+        director: {
+          memberId: candidate!.id,
+          appointedMonth: state.month,
+        },
+        directorPolicy: policy ?? b.directorPolicy,
+        monthlyBudgetCap:
+          typeof budgetCap === 'number' ? clamp(Math.round(budgetCap), 0, 1000) : b.monthlyBudgetCap,
+        delegationPaused: false,
+      };
+    }
+    return b;
+  });
+
+  const transferNote = sourceBiz.id !== targetBiz.id ? `（${sourceBiz.name}より異動）` : '';
+  return syncActiveBusinessMirrors({
+    ...state,
+    businesses: nextBusinesses,
+    recentLog: [
+      `【部長任命】${targetBiz.name}の事業部長に${candidate.name}を任命しました${transferNote}！`,
+      ...state.recentLog.slice(0, 15),
+    ],
+  });
+}
+
+export function dismissDirector(state: GameState, businessId: string): GameState {
+  const targetBiz = state.businesses.find((b) => b.id === businessId);
+  if (!targetBiz || !targetBiz.director) return state;
+  const dirMember = getBusinessDirectorMember(targetBiz);
+
+  const nextBusinesses = state.businesses.map((b) =>
+    b.id === businessId
+      ? {
+          ...b,
+          director: null,
+          delegationPaused: false,
+        }
+      : b,
+  );
+
+  return syncActiveBusinessMirrors({
+    ...state,
+    businesses: nextBusinesses,
+    recentLog: [
+      `【部長解任】${targetBiz.name}の${dirMember?.name ?? '事業部長'}を解任し、社長直轄へ戻しました。`,
+      ...state.recentLog.slice(0, 15),
+    ],
+  });
+}
+
+export function updateDirectorSettings(
+  state: GameState,
+  businessId: string,
+  settings: { policy?: DirectorPolicy; budgetCap?: number; paused?: boolean },
+): GameState {
+  const targetBiz = state.businesses.find((b) => b.id === businessId);
+  if (!targetBiz) return state;
+
+  const nextBusinesses = state.businesses.map((b) => {
+    if (b.id !== businessId) return b;
+    return {
+      ...b,
+      directorPolicy: settings.policy ?? b.directorPolicy,
+      monthlyBudgetCap:
+        typeof settings.budgetCap === 'number'
+          ? clamp(Math.round(settings.budgetCap), 0, 1000)
+          : b.monthlyBudgetCap,
+      delegationPaused:
+        typeof settings.paused === 'boolean' ? settings.paused : b.delegationPaused,
+    };
+  });
+
+  return syncActiveBusinessMirrors({
+    ...state,
+    businesses: nextBusinesses,
+  });
+}
+
+/**
+ * Confirmed Q4: Only 2nd-4th businesses can be sold/withdrawn; 1st business is protected.
+ */
+export function sellBusinessUnit(state: GameState, businessId: string): GameState {
+  if (state.phase !== 'decision') return state;
+  const targetBiz = state.businesses.find((b) => b.id === businessId);
+  if (!targetBiz || targetBiz.isPrimary || state.businesses.length <= 1) return state;
+
+  const salePrice = calculateBusinessSalePrice(targetBiz, state);
+  const remaining = state.businesses.filter((b) => b.id !== businessId);
+  const nextActiveId =
+    state.activeBusinessId === businessId ? remaining[0].id : state.activeBusinessId;
+
+  return syncActiveBusinessMirrors({
+    ...state,
+    cash: Math.round(state.cash + salePrice),
+    businesses: remaining,
+    activeBusinessId: nextActiveId,
+    approvalQueue: state.approvalQueue.filter((item) => item.businessId !== businessId),
+    lastApprovalOutcome: {
+      title: `【事業売却完了】${targetBiz.name}`,
+      outcomeText: `${targetBiz.name}を売却・撤退しました。売却益を全社現金へ組み入れ、主力事業へ資本を集中します。`,
+      deltas: [`全社現金 +${salePrice.toLocaleString()}万円`],
+    },
+    recentLog: [
+      `【事業売却】「${targetBiz.name}」を売却しました！（売却益 +${salePrice.toLocaleString()}万円）`,
+      ...state.recentLog.slice(0, 15),
+    ],
+  });
+}
+
+export function resolveApprovalItem(
+  state: GameState,
+  itemId: string,
+  optionId: string,
+): GameState {
+  const item = state.approvalQueue.find((i) => i.id === itemId);
+  if (!item) return state;
+  const option = item.options.find((o) => o.id === optionId);
+  if (!option) return state;
+
+  // Prevent spending more cash than available when approving an investment option
+  if (option.cashDelta && option.cashDelta < 0 && state.cash < Math.abs(option.cashDelta)) {
+    return state;
+  }
+
+  let cash = state.cash;
+  let fame = state.fame;
+  let majorCampaignActive = state.majorCampaignActive;
+  const deltas: string[] = [];
+
+  if (option.cashDelta) {
+    cash = Math.max(0, Math.round(cash + option.cashDelta));
+    deltas.push(`全社現金 ${option.cashDelta > 0 ? '+' : ''}${option.cashDelta.toLocaleString()}万円`);
+  }
+  if (option.fameDelta) {
+    fame = Math.max(0, fame + option.fameDelta);
+    deltas.push(`知名度 ${option.fameDelta > 0 ? '+' : ''}${option.fameDelta}`);
+  }
+  if (option.majorCampaignBoost) {
+    majorCampaignActive = true;
+  }
+
+  const nextBusinesses = state.businesses.map((b) => {
+    const affectsAll = !item.businessId;
+    const isTarget = item.businessId === b.id;
+    if (!affectsAll && !isTarget) return b;
+
+    let nextRep = b.reputation;
+    let nextCust = b.customers;
+    let nextOffice = b.officeLevel;
+    let nextMembers = b.members;
+    let nextDirector = b.director;
+
+    if (option.reputationDelta) {
+      nextRep = Math.round(clamp(nextRep + option.reputationDelta, 1.0, 5.0) * 10) / 10;
+    }
+    if (option.customersDelta) {
+      const shareCust = affectsAll
+        ? Math.round(option.customersDelta / Math.max(1, state.businesses.length))
+        : option.customersDelta;
+      nextCust = Math.max(0, nextCust + shareCust);
+    }
+    if (option.officeLevelTarget && isTarget && option.officeLevelTarget > nextOffice) {
+      nextOffice = option.officeLevelTarget;
+    }
+    if (option.loyaltyDelta || option.salaryRaise) {
+      nextMembers = nextMembers.map((m) => {
+        if (m.isFounder) return m;
+        if (item.targetMemberId && m.id !== item.targetMemberId) return m;
+        return {
+          ...m,
+          loyalty: option.loyaltyDelta ? clamp(m.loyalty + option.loyaltyDelta, 0, 100) : m.loyalty,
+          salary: option.salaryRaise ? m.salary + option.salaryRaise : m.salary,
+          monthsWithoutRaise: option.salaryRaise ? 0 : m.monthsWithoutRaise,
+        };
+      });
+    }
+    if (option.directorLeave && isTarget && item.targetMemberId) {
+      nextMembers = nextMembers.filter((m) => m.id !== item.targetMemberId);
+      if (nextDirector?.memberId === item.targetMemberId) {
+        nextDirector = null;
+      }
+    }
+
+    return {
+      ...b,
+      reputation: nextRep,
+      customers: nextCust,
+      officeLevel: nextOffice,
+      members: nextMembers,
+      director: nextDirector,
+    };
+  });
+
+  if (option.reputationDelta) {
+    deltas.push(`評判 ${option.reputationDelta > 0 ? '+' : ''}${option.reputationDelta.toFixed(2)}`);
+  }
+  if (option.customersDelta) {
+    deltas.push(`顧客 ${option.customersDelta > 0 ? '+' : ''}${option.customersDelta}`);
+  }
+  if (option.officeLevelTarget) {
+    deltas.push(`拠点Lv.${option.officeLevelTarget}へ拡張`);
+  }
+  if (option.loyaltyDelta) {
+    deltas.push(`忠誠度 ${option.loyaltyDelta > 0 ? '+' : ''}${option.loyaltyDelta}`);
+  }
+  if (option.directorLeave) {
+    deltas.push('部長退任（手動へ切替）');
+  }
+
+  return syncActiveBusinessMirrors({
+    ...state,
+    cash,
+    fame,
+    majorCampaignActive,
+    businesses: nextBusinesses,
+    approvalQueue: state.approvalQueue.filter((i) => i.id !== itemId),
+    lastApprovalOutcome: {
+      title: item.title,
+      outcomeText: option.outcomeText,
+      deltas,
+    },
+    recentLog: [`【決裁完了】${item.title} → ${option.label}`, ...state.recentLog.slice(0, 15)],
+  });
+}
+
+export function dismissApprovalOutcome(state: GameState): GameState {
+  return {
+    ...state,
+    lastApprovalOutcome: null,
+  };
 }
 
 export function executePitch(state: GameState, optionId: PitchOption['id']): GameState {
@@ -2959,7 +3381,7 @@ export function applyOfflineTimeCompensation(
 
 export function getNextGuideAction(state: GameState): {
   text: string;
-  targetDock: 'plan' | 'team' | 'recruit' | 'finance' | 'menu' | 'portfolio' | null;
+  targetDock: 'plan' | 'team' | 'recruit' | 'finance' | 'menu' | 'portfolio' | 'approval' | null;
   urgent?: boolean;
 } {
   const active = getActiveBusiness(state);
@@ -2980,6 +3402,14 @@ export function getNextGuideAction(state: GameState): {
   }
 
   // Decision Phase (clock paused)
+  if (state.approvalQueue.length > 0) {
+    const hasUrgent = state.approvalQueue.some((i) => i.urgency === 'high');
+    return {
+      text: `未処理の決裁が${state.approvalQueue.length}件あります！確認しましょう`,
+      targetDock: 'approval',
+      urgent: hasUrgent,
+    };
+  }
   if (lowLoyalty) {
     return {
       text: `危険！${lowLoyalty.name}の忠誠度${lowLoyalty.loyalty}！昇給か休暇を`,
@@ -3002,6 +3432,21 @@ export function getNextGuideAction(state: GameState): {
     };
   }
   if (!hasAnyQueuedProject(state)) {
+    if (hasAnyActiveDelegatedBusiness(state)) {
+      const manualNeedPlan = state.businesses.find(
+        (b) => !isBusinessDelegatedActive(b) && b.activeProjects.length === 0,
+      );
+      if (manualNeedPlan) {
+        return {
+          text: `手動事業「${manualNeedPlan.name}」の企画、または委任事業だけで開発スタート！`,
+          targetDock: 'plan',
+        };
+      }
+      return {
+        text: '全事業が部長委任中！開発スタートで今月を自動進行できます',
+        targetDock: 'approval',
+      };
+    }
     if (active.products.length === 0 && state.businesses.length === 1) {
       return {
         text: `${active.name}で最初の企画を決めて開発スタート！`,

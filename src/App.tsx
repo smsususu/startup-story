@@ -19,11 +19,13 @@ import {
   GameOverModal,
   IpoReviewModal,
   MonthlySettlementModal,
+  PendingApprovalConfirmModal,
   PitchModal,
   QuarterlyReportModal,
   ReleaseResultModal,
   TutorialOverlay,
 } from './components/modals/EventAndResultModals';
+import { ApprovalQueueModal } from './components/modals/ApprovalQueueModal';
 import { FinanceModal } from './components/modals/FinanceModal';
 import { MenuModal } from './components/modals/MenuModal';
 import { PlanningModal } from './components/modals/PlanningModal';
@@ -35,10 +37,13 @@ import {
   SAVE_STORAGE_KEY,
   advanceSimulation,
   applyOfflineTimeCompensation,
+  appointDirector,
   beginDevelopmentPhase,
   buildCarryOverFromState,
   closeCurrentModal,
   createInitialGameState,
+  dismissApprovalOutcome,
+  dismissDirector,
   dismissMember,
   dismissMigrationNotice,
   executeExit,
@@ -48,20 +53,24 @@ import {
   hireCandidate,
   launchNewBusiness,
   migrateGameState,
+  resolveApprovalItem,
   resolveEventChoice,
   selectBusiness,
+  sellBusinessUnit,
   setActiveBusinessAdPlan,
   setActiveView,
   setGameSpeed,
   skipDevelopmentPhase,
   startProject,
   toggleFastMode,
+  updateDirectorSettings,
   useDevIntervention,
 } from './game/engine';
 import { sound } from './game/sound';
 import {
   ActiveModal,
   CompanyTypeId,
+  DirectorPolicy,
   EventChoice,
   GameSpeed,
   GameState,
@@ -165,6 +174,7 @@ export default function App() {
 
   const [screen, setScreen] = useState<ScreenMode>(initialBoot.current.screen);
   const [game, setGame] = useState<GameState | null>(initialBoot.current.game);
+  const [pendingProceedConfirm, setPendingProceedConfirm] = useState(false);
 
   const gameRef = useRef<GameState | null>(game);
   gameRef.current = game;
@@ -337,12 +347,74 @@ export default function App() {
     launchDevImmediately?: boolean;
   }) => {
     sound.confirm();
+    const hasPendingApproval = Boolean(
+      params.launchDevImmediately && gameRef.current && gameRef.current.approvalQueue.length > 0,
+    );
+    if (hasPendingApproval) {
+      commitState((prev) => startProject(prev, { ...params, launchDevImmediately: false }));
+      setPendingProceedConfirm(true);
+      return;
+    }
     commitState((prev) => startProject(prev, params));
   };
 
   const handleBeginDev = () => {
+    if (gameRef.current && gameRef.current.approvalQueue.length > 0) {
+      sound.click();
+      setPendingProceedConfirm(true);
+      return;
+    }
     sound.confirm();
     commitState((prev) => beginDevelopmentPhase(prev));
+  };
+
+  const handleProceedDevIgnoringApprovals = () => {
+    setPendingProceedConfirm(false);
+    sound.confirm();
+    commitState((prev) => beginDevelopmentPhase(prev));
+  };
+
+  const handleAppointDirector = (
+    businessId: string,
+    memberId: string,
+    policy?: DirectorPolicy,
+    budgetCap?: number,
+  ) => {
+    sound.confirm();
+    commitState((prev) => appointDirector(prev, businessId, memberId, policy, budgetCap));
+  };
+
+  const handleDismissDirector = (businessId: string) => {
+    sound.click();
+    commitState((prev) => dismissDirector(prev, businessId));
+  };
+
+  const handleUpdateDirectorSettings = (
+    businessId: string,
+    patch: { policy?: DirectorPolicy; budgetCap?: number; paused?: boolean },
+  ) => {
+    sound.click();
+    commitState((prev) => updateDirectorSettings(prev, businessId, patch));
+  };
+
+  const handleTogglePauseDelegation = (businessId: string, paused: boolean) => {
+    sound.click();
+    commitState((prev) => updateDirectorSettings(prev, businessId, { paused }));
+  };
+
+  const handleSellBusiness = (businessId: string) => {
+    sound.coin();
+    commitState((prev) => sellBusinessUnit(prev, businessId));
+  };
+
+  const handleResolveApproval = (itemId: string, optionId: string) => {
+    sound.confirm();
+    commitState((prev) => resolveApprovalItem(prev, itemId, optionId));
+  };
+
+  const handleDismissApprovalOutcome = () => {
+    sound.click();
+    commitState((prev) => dismissApprovalOutcome(prev));
   };
 
   const handleUseIntervention = (kind: 'snack' | 'bugfix') => {
@@ -541,6 +613,7 @@ export default function App() {
                 state={game}
                 onSelectBusiness={handleSelectBusiness}
                 onLaunchBusiness={handleLaunchBusiness}
+                onOpenApproval={() => handleOpenModal('approval')}
               />
             ) : (
               <OfficeCanvas
@@ -550,6 +623,8 @@ export default function App() {
                 onSkipDev={handleSkipDev}
                 onBeginDev={handleBeginDev}
                 onOpenPortfolio={handleOpenPortfolio}
+                onOpenApproval={() => handleOpenModal('approval')}
+                onTogglePauseDelegation={handleTogglePauseDelegation}
                 onSelectBusiness={handleSelectBusiness}
                 onDismissMigrationNotice={handleDismissMigrationNotice}
               />
@@ -566,7 +641,35 @@ export default function App() {
               />
             )}
 
+            {/* Non-blocking Confirmation when starting Dev with Pending Approvals */}
+            {pendingProceedConfirm && game.approvalQueue.length > 0 && (
+              <PendingApprovalConfirmModal
+                pendingCount={game.approvalQueue.length}
+                onOpenApproval={() => {
+                  setPendingProceedConfirm(false);
+                  handleOpenModal('approval');
+                }}
+                onProceedAnyway={handleProceedDevIgnoringApprovals}
+                onCancel={() => setPendingProceedConfirm(false)}
+              />
+            )}
+
             {/* Modals */}
+            {game.activeModal === 'approval' && (
+              <ApprovalQueueModal
+                state={game}
+                onClose={handleCloseModal}
+                onResolveApproval={handleResolveApproval}
+                onDismissOutcome={handleDismissApprovalOutcome}
+                onAppointDirector={handleAppointDirector}
+                onDismissDirector={handleDismissDirector}
+                onUpdateDirectorSettings={handleUpdateDirectorSettings}
+                onLaunchBusiness={handleLaunchBusiness}
+                onSellBusiness={handleSellBusiness}
+                onOpenFinance={() => handleOpenModal('finance')}
+              />
+            )}
+
             {game.activeModal === 'plan' && (
               <PlanningModal
                 state={game}

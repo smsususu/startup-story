@@ -1,13 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { Building2, X } from 'lucide-react';
+import { Building2, ClipboardCheck, X } from 'lucide-react';
 import { COMPANY_TYPES } from '../game/data/companyTypes';
-import { SPEECH_BUBBLES } from '../game/data/texts';
+import { DIRECTOR_SPEECH_BUBBLES, SPEECH_BUBBLES } from '../game/data/texts';
+import {
+  DIRECTOR_POLICY_META,
+  getBusinessDirectorMember,
+  isBusinessDelegatedActive,
+} from '../game/directors';
 import {
   canLaunchNewBusiness,
+  canStartDevelopmentPhase,
   getActiveBusiness,
   getDevPhaseDurationSec,
   getMaxBusinessCount,
-  hasAnyQueuedProject,
+  hasAnyActiveDelegatedBusiness,
 } from '../game/engine';
 import { CharPose, drawDeskStation, drawOfficeBackdrop, getCharacterSprite } from '../game/pixelArt';
 import { ActiveProject, GameState, Member } from '../game/types';
@@ -19,6 +25,8 @@ interface OfficeCanvasProps {
   onSkipDev?: () => void;
   onBeginDev?: () => void;
   onOpenPortfolio?: () => void;
+  onOpenApproval?: () => void;
+  onTogglePauseDelegation?: (businessId: string, paused: boolean) => void;
   onSelectBusiness?: (businessId: string) => void;
   onDismissMigrationNotice?: () => void;
   demoMode?: boolean;
@@ -109,6 +117,8 @@ export function OfficeCanvas({
   onSkipDev,
   onBeginDev,
   onOpenPortfolio,
+  onOpenApproval,
+  onTogglePauseDelegation,
   onSelectBusiness,
   onDismissMigrationNotice,
   demoMode = false,
@@ -358,17 +368,35 @@ export function OfficeCanvas({
             const member = cur.members.find((m) => m.id === speaker.id);
 
             if (member) {
+              const curBiz = getActiveBusiness(cur);
+              const isDelegated = isBusinessDelegatedActive(curBiz);
+              const isDirectorSpeaker =
+                Boolean(curBiz.director && curBiz.director.memberId === member.id);
               const isDanger = !member.isFounder && member.loyalty <= 40;
               let lines: string[];
-              if (isDanger) {
+              let dangerFlag = isDanger;
+              if (isDelegated && isDirectorSpeaker && (isDeveloping || Math.random() < 0.65)) {
+                if (member.loyalty <= 45) {
+                  lines = DIRECTOR_SPEECH_BUBBLES.lowLoyalty;
+                  dangerFlag = true;
+                } else if (curBiz.lastDirectorReport?.budgetShortageNote && Math.random() < 0.45) {
+                  lines = DIRECTOR_SPEECH_BUBBLES.budgetTight;
+                } else {
+                  lines = DIRECTOR_SPEECH_BUBBLES[curBiz.directorPolicy];
+                }
+              } else if (isDanger) {
                 lines = bubblePool.dissatisfied;
+                dangerFlag = true;
               } else if (isDeveloping) {
-                if (member.fatigue >= 60) {
+                if (isDelegated && Math.random() < 0.35) {
+                  lines = DIRECTOR_SPEECH_BUBBLES[curBiz.directorPolicy];
+                } else if (member.fatigue >= 60) {
                   lines = bubblePool.tired;
                 } else if (cur.bugRisk >= 0.24 && Math.random() < 0.42) {
                   lines = bubblePool.bugOmen;
                 } else if (!member.isFounder && member.loyalty <= 55 && Math.random() < 0.35) {
                   lines = bubblePool.dissatisfied;
+                  dangerFlag = true;
                 } else {
                   lines = bubblePool.smooth;
                 }
@@ -377,7 +405,7 @@ export function OfficeCanvas({
               }
               speaker.bubbleText = lines[Math.floor(Math.random() * lines.length)];
               speaker.bubbleTimer = 170; // ~2.8s display
-              speaker.bubbleDanger = isDanger || lines === bubblePool.dissatisfied;
+              speaker.bubbleDanger = dangerFlag;
             }
           }
           // 3 to 5 seconds (180..300 frames at 60fps) during dev; slower during decision
@@ -493,51 +521,72 @@ export function OfficeCanvas({
   const canBugfix = state.devInterventionsLeft > 0;
   const maxBiz = getMaxBusinessCount(state);
   const canLaunchNew = canLaunchNewBusiness(state);
-  const anyQueued = hasAnyQueuedProject(state);
+  const canStartDev = canStartDevelopmentPhase(state);
+  const hasDelegated = hasAnyActiveDelegatedBusiness(state);
+  const pendingApprovalCount = state.approvalQueue.length;
+  const activeDirectorMember = getBusinessDirectorMember(activeBiz);
 
   return (
     <div
       className="relative flex-1 min-h-0 w-full flex flex-col bg-[#1e1b18] overflow-hidden select-none"
       data-testid="office-viewport"
     >
-      {/* Business Switcher & Portfolio Strip */}
+      {/* Business Switcher, Approval Queue Badge & Portfolio Strip */}
       {!demoMode && (
         <div
           data-testid="business-switcher-bar"
-          className="flex items-center justify-between gap-1.5 px-2 py-1 bg-[#fdfbf7] text-[#1e1b18] border-b-2 border-[#1e1b18] shrink-0"
+          className="flex items-center justify-between gap-1 px-2 py-1 bg-[#fdfbf7] text-[#1e1b18] border-b-2 border-[#1e1b18] shrink-0"
         >
-          <button
-            type="button"
-            data-testid="open-portfolio-btn"
-            onClick={() => onOpenPortfolio?.()}
-            className={`min-h-[28px] px-2 border-2 border-[#1e1b18] rounded text-[11px] font-extrabold flex items-center gap-1 shrink-0 transition-colors ${
-              canLaunchNew
-                ? 'bg-amber-300 hover:bg-amber-400 text-[#1e1b18]'
-                : 'bg-white hover:bg-stone-100 text-[#1e1b18]'
-            }`}
-          >
-            <Building2 className="w-3.5 h-3.5" />
-            事業一覧({state.businesses.length}/{maxBiz})
-            {canLaunchNew && <span className="text-red-700">NEW</span>}
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              data-testid="open-portfolio-btn"
+              onClick={() => onOpenPortfolio?.()}
+              className={`min-h-[28px] px-1.5 border-2 border-[#1e1b18] rounded text-[11px] font-extrabold flex items-center gap-1 shrink-0 transition-colors ${
+                canLaunchNew
+                  ? 'bg-amber-300 hover:bg-amber-400 text-[#1e1b18]'
+                  : 'bg-white hover:bg-stone-100 text-[#1e1b18]'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              事業({state.businesses.length}/{maxBiz})
+              {canLaunchNew && <span className="text-red-700">NEW</span>}
+            </button>
+
+            <button
+              type="button"
+              data-testid="open-approval-btn"
+              onClick={() => onOpenApproval?.()}
+              className={`min-h-[28px] px-1.5 border-2 border-[#1e1b18] rounded text-[11px] font-extrabold flex items-center gap-1 shrink-0 transition-colors ${
+                pendingApprovalCount > 0
+                  ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                  : 'bg-white hover:bg-stone-100 text-[#1e1b18]'
+              }`}
+            >
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              決裁{pendingApprovalCount > 0 ? `(${pendingApprovalCount})` : ''}
+            </button>
+          </div>
 
           {state.businesses.length > 1 ? (
             <div className="flex items-center gap-1 overflow-x-auto min-w-0">
               {state.businesses.map((biz, idx) => {
                 const bCfg = COMPANY_TYPES[biz.type];
                 const selected = biz.id === state.activeBusinessId;
+                const bizDelegated = isBusinessDelegatedActive(biz);
                 return (
                   <button
                     key={biz.id}
                     type="button"
                     data-testid={`switch-biz-${biz.type}`}
                     onClick={() => onSelectBusiness?.(biz.id)}
-                    className={`min-h-[26px] px-2 border border-[#1e1b18] rounded text-[11px] font-extrabold whitespace-nowrap shrink-0 ${
+                    className={`min-h-[26px] px-1.5 border border-[#1e1b18] rounded text-[11px] font-extrabold whitespace-nowrap shrink-0 ${
                       selected ? 'text-white' : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
                     }`}
                     style={selected ? { backgroundColor: bCfg.accentColor } : undefined}
                   >
                     {idx + 1}.{bCfg.shortName}
+                    {bizDelegated ? '★' : ''}
                   </button>
                 );
               })}
@@ -548,9 +597,40 @@ export function OfficeCanvas({
                 className="w-2.5 h-2.5 border border-[#1e1b18] shrink-0"
                 style={{ backgroundColor: cfg.accentColor }}
               />
-              <span className="truncate">操作中：{activeBiz.name}</span>
+              <span className="truncate">{activeBiz.name}</span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Delegated Director Compact Status & Pause Strip */}
+      {!demoMode && activeDirectorMember && (
+        <div
+          data-testid="director-status-strip"
+          className={`flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-extrabold border-b border-[#1e1b18] shrink-0 ${
+            activeBiz.delegationPaused
+              ? 'bg-stone-200 text-stone-800'
+              : activeDirectorMember.loyalty <= 40
+              ? 'bg-red-100 text-red-900'
+              : 'bg-emerald-100 text-emerald-950'
+          }`}
+        >
+          <span className="truncate">
+            {activeDirectorMember.name}部長：
+            {activeBiz.delegationPaused
+              ? '手動一時停止中（今月は社長が直接操作）'
+              : `自動経営（${DIRECTOR_POLICY_META[activeBiz.directorPolicy].label}・上限${activeBiz.monthlyBudgetCap}万）`}
+          </span>
+          <button
+            type="button"
+            data-testid="toggle-pause-delegation-btn"
+            onClick={() =>
+              onTogglePauseDelegation?.(activeBiz.id, !activeBiz.delegationPaused)
+            }
+            className="px-2 py-0.5 bg-white border border-[#1e1b18] rounded text-[10px] font-extrabold text-[#1e1b18] hover:bg-stone-100 shrink-0"
+          >
+            {activeBiz.delegationPaused ? '委任再開' : '手動に戻す'}
+          </button>
         </div>
       )}
 
@@ -671,7 +751,7 @@ export function OfficeCanvas({
         )}
 
         {/* Active Development Progress & Intervention Bar */}
-        {!demoMode && anyQueued && (
+        {!demoMode && canStartDev && (
           <div className="absolute bottom-2 left-2 right-2 flex flex-col gap-1.5">
             {isDeveloping ? (
               <div
@@ -719,10 +799,13 @@ export function OfficeCanvas({
             ) : (
               <button
                 type="button"
+                data-testid="begin-dev-btn"
                 onClick={() => onBeginDev?.()}
                 className="pixel-btn w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[14px] font-extrabold"
               >
-                開発スタート！（約{devDuration}秒）
+                {hasDelegated
+                  ? `委任事業を含めて開発スタート！（約${devDuration}秒）`
+                  : `開発スタート！（約${devDuration}秒）`}
               </button>
             )}
 

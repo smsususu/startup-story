@@ -1,4 +1,4 @@
-import { ArrowLeft, Building2, Lock, PlusCircle, TrendingUp } from 'lucide-react';
+import { ArrowLeft, Building2, ClipboardCheck, Lock, PlusCircle, TrendingUp } from 'lucide-react';
 import {
   BUSINESS_UNIT_NAMES,
   BUSINESS_UNLOCK_YEARS,
@@ -6,9 +6,11 @@ import {
   MAX_BUSINESSES,
   RECEIVABLE_DESC,
 } from '../game/data/companyTypes';
+import { DIRECTOR_POLICY_META, getBusinessDirectorMember } from '../game/directors';
 import {
   calculateBusinessValuation,
   calculateValuation,
+  getBusinessMaturity,
   getMaxBusinessCount,
   getNextBusinessLaunchCost,
   getNextBusinessUnlockYear,
@@ -21,12 +23,14 @@ interface PortfolioViewProps {
   state: GameState;
   onSelectBusiness: (businessId: string) => void;
   onLaunchBusiness: (type: CompanyTypeId) => void;
+  onOpenApproval: () => void;
 }
 
 export function PortfolioView({
   state,
   onSelectBusiness,
   onLaunchBusiness,
+  onOpenApproval,
 }: PortfolioViewProps) {
   const maxBiz = getMaxBusinessCount(state);
   const nextUnlockYear = getNextBusinessUnlockYear(state);
@@ -48,15 +52,29 @@ export function PortfolioView({
           <Building2 className="w-5 h-5 text-amber-800 shrink-0" />
           <h2 className="font-pixel text-[16px] font-bold truncate">事業一覧（全社ビュー）</h2>
         </div>
-        <button
-          type="button"
-          data-testid="back-to-office-btn"
-          onClick={() => onSelectBusiness(state.activeBusinessId)}
-          className="pixel-btn min-h-[34px] px-2.5 bg-white text-[#1e1b18] rounded text-[12px] font-extrabold flex items-center gap-1 shrink-0"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          オフィスへ
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenApproval}
+            className={`pixel-btn min-h-[34px] px-2 rounded text-[12px] font-extrabold flex items-center gap-1 whitespace-nowrap ${
+              state.approvalQueue.length > 0
+                ? 'bg-red-600 text-white'
+                : 'bg-amber-200 text-[#1e1b18]'
+            }`}
+          >
+            <ClipboardCheck className="w-3.5 h-3.5" />
+            決裁{state.approvalQueue.length > 0 ? `(${state.approvalQueue.length})` : ''}
+          </button>
+          <button
+            type="button"
+            data-testid="back-to-office-btn"
+            onClick={() => onSelectBusiness(state.activeBusinessId)}
+            className="pixel-btn min-h-[34px] px-2.5 bg-white text-[#1e1b18] rounded text-[12px] font-extrabold flex items-center gap-1 whitespace-nowrap"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            オフィスへ
+          </button>
+        </div>
       </div>
 
       {/* Company-Wide Summary Card */}
@@ -182,15 +200,26 @@ export function PortfolioView({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-[11px] text-stone-600 pt-1 border-t border-stone-200">
-                <span>
-                  メンバー <strong className="font-num">{biz.members.length}名</strong> · 評価目安{' '}
-                  <strong className="font-num">{bizVal.toLocaleString()}万</strong>
-                </span>
-                <span className="font-bold text-stone-700">
-                  {biz.competitors.length > 0 ? '競合2社と対決中' : '市場全体シェア'} →
-                </span>
-              </div>
+              {(() => {
+                const dirMember = getBusinessDirectorMember(biz);
+                const mat = getBusinessMaturity(state, biz.id);
+                return (
+                  <div className="flex items-center justify-between text-[11px] text-stone-600 pt-1 border-t border-stone-200 gap-2">
+                    <span className="truncate">
+                      {dirMember
+                        ? `${dirMember.name}部長（${
+                            biz.delegationPaused ? '手動一時停止' : DIRECTOR_POLICY_META[biz.directorPolicy].label
+                          } · 上限${biz.monthlyBudgetCap}万）`
+                        : mat?.eligible
+                          ? '手動運営 · 部長任命可！'
+                          : `手動運営 · メンバー${biz.members.length}名`}
+                    </span>
+                    <span className="font-bold text-stone-700 shrink-0">
+                      評価目安 <strong className="font-num">{bizVal.toLocaleString()}万</strong> →
+                    </span>
+                  </div>
+                );
+              })()}
             </button>
           );
         })}

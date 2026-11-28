@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import {
   advanceSimulation,
   applyOfflineTimeCompensation,
+  appointDirector,
+  beginDevelopmentPhase,
+  calculateBusinessSalePrice,
   calculateMoMGrowthRate,
   calculateRunway,
   calculateValuation,
   canLaunchNewBusiness,
+  canStartDevelopmentPhase,
   closeCurrentModal,
   completeProjectRelease,
   createInitialGameState,
+  dismissDirector,
   dismissMigrationNotice,
   evaluateIpoReview,
   evaluateStageAndAchievements,
@@ -18,6 +23,7 @@ import {
   exportSaveString,
   getAvailableAxisA,
   getAvailableCandidates,
+  getBusinessMaturity,
   getDevPhaseDurationSec,
   getMaxBusinessCount,
   getMaxProjectSlots,
@@ -32,15 +38,24 @@ import {
   launchNewBusiness,
   migrateGameState,
   processMonthlySettlement,
+  resolveApprovalItem,
   resolveEventChoice,
   selectBusiness,
+  sellBusinessUnit,
   setActiveBusinessAdPlan,
   skipDevelopmentPhase,
   startProject,
   syncActiveBusinessMirrors,
   toggleFastMode,
+  updateDirectorSettings,
   useDevIntervention,
 } from './engine';
+import {
+  DIRECTOR_MATURITY_MIN_MONTHS,
+  getDirectorCandidates,
+  isMajorApprovalCost,
+  isMinorEventForDirector,
+} from './directors';
 import {
   ANNUAL_UNLOCKS,
   COMPANY_TYPES,
@@ -761,3 +776,226 @@ test('synergy, repetition decay, runway, bankruptcy, pitch, and offline compensa
   const broke = processMonthlySettlement({ ...state, cash: 2 }, () => 0.5);
   assert.equal(broke.activeModal, 'gameover');
 });
+
+test('Directors: Maturity gate blocks immature businesses and unlocks once operated >= 12m + PMF scale', () => {
+  let state = createInitialGameState('saas', '部長成熟テスト社', 'ミナト', null, true);
+  state = hireCandidate(state, 'm01');
+  const biz = state.businesses[0];
+
+  // Month 1, 0 customers, 0 revenue -> blocked with 3 unmet reasons
+  const earlyMaturity = getBusinessMaturity(state, biz.id)!;
+  assert.equal(earlyMaturity.eligible, false);
+  assert.equal(earlyMaturity.unmetReasons.length, 3);
+  const blockedAppoint = appointDirector(state, biz.id, 'm01');
+  assert.equal(blockedAppoint.businesses[0].director, null);
+
+  // Advance to Month 13 (operated 12 months >= 12), meet PMF customers & revenue
+  const cfg = COMPANY_TYPES.saas;
+  const matureState = syncActiveBusinessMirrors({
+    ...state,
+    month: 1 + DIRECTOR_MATURITY_MIN_MONTHS,
+    businesses: [
+      {
+        ...biz,
+        customers: cfg.pmfCustomerTarget + 20,
+        lastMonthRevenue: Math.round(cfg.growthRevenueTarget * 0.5),
+      },
+    ],
+  });
+  const maturityOk = getBusinessMaturity(matureState, matureState.businesses[0].id)!;
+  assert.equal(maturityOk.eligible, true);
+  assert.equal(maturityOk.unmetReasons.length, 0);
+
+  // Candidates exclude founder and include m01 with judgment/specialty/style/risk
+  const candidates = getDirectorCandidates(matureState, matureState.businesses[0].id);
+  assert.equal(candidates.some((c) => c.member.isFounder), false);
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].member.id, 'm01');
+  assert.ok(candidates[0].stats.judgment >= 20 && candidates[0].stats.judgment <= 99);
+  assert.ok(candidates[0].stats.specialty >= 20 && candidates[0].stats.specialty <= 99);
+
+  // Appoint director -> succeeds & can dismiss cleanly
+  const appointed = appointDirector(matureState, matureState.businesses[0].id, 'm01');
+  assert.equal(appointed.businesses[0].director?.memberId, 'm01');
+  const dismissed = dismissDirector(appointed, appointed.businesses[0].id);
+  assert.equal(dismissed.businesses[0].director, null);
+});
+
+test('Directors: Autonomous management executes on dev start, strictly obeys monthlyBudgetCap, pauses cleanly, and logs Monthly Report', () => {
+  let state = createInitialGameState('saas', '自動経営社', 'ミナト', null, true);
+  state = hireCandidate(state, 'm01');
+  state = hireCandidate(state, 'm02');
+  const cfg = COMPANY_TYPES.saas;
+  state = syncActiveBusinessMirrors({
+    ...state,
+    month: 20,
+    cash: 1500,
+    businesses: [
+      {
+        ...state.businesses[0],
+        customers: cfg.pmfCustomerTarget + 50,
+        lastMonthRevenue: Math.round(cfg.growthRevenueTarget * 0.6),
+      },
+    ],
+  });
+  state = appointDirector(state, state.businesses[0].id, 'm01');
+  // Tight cap of 30万 with Aggressive policy -> must NEVER exceed 30万 and must record shortage note
+  state = updateDirectorSettings(state, state.businesses[0].id, {
+    policy: 'aggressive',
+    budgetCap: 30,
+  });
+
+  // Even with 0 manually queued projects, canStartDevelopmentPhase is true!
+  assert.equal(state.activeProjects.length, 0);
+  assert.equal(canStartDevelopmentPhase(state), true);
+
+  const cashBefore = state.cash;
+  const started = beginDevelopmentPhase(state, () => 0.35);
+  assert.equal(started.phase, 'developing');
+  assert.ok(started.businesses[0].activeProjects.length >= 1, 'Director should auto-queue a project');
+  const report = started.businesses[0].lastDirectorReport!;
+  assert.ok(report, 'Director report should be populated');
+  assert.ok(
+    report.budgetSpent <= 30,
+    `Director budget spent (${report.budgetSpent}万) MUST NOT exceed monthlyBudgetCap (30万)`,
+  );
+  assert.ok(cashBefore - started.cash <= 30, 'Cash deducted by director must stay within budget cap');
+  assert.ok(report.plannedProjectName !== null);
+  assert.ok(report.budgetShortageNote !== null, 'Tight 30万 cap on aggressive policy should log budgetShortageNote');
+
+  // Complete month and confirm directorReports appears in MonthlySettlement record
+  const settled = skipDevelopmentPhase(started, () => 0.5);
+  assert.equal(settled.pendingSettlement?.directorReports?.length, 1);
+  assert.equal(settled.pendingSettlement?.directorReports?.[0].directorName, '佐藤 ケンタ');
+  assert.ok(settled.pendingSettlement!.directorReports![0].budgetSpent <= 30);
+
+  // Pause delegation -> reverts to manual control cleanly
+  const paused = updateDirectorSettings(settled, settled.businesses[0].id, { paused: true });
+  assert.equal(paused.businesses[0].delegationPaused, true);
+  assert.equal(canStartDevelopmentPhase({ ...paused, activeModal: null }), false);
+});
+
+test('Approval Queue: Minor vs Major event routing, resolving approvals, 2nd business sale, and v4 -> v5 migration', () => {
+  // Cost threshold: > 20% of cash OR > 500万
+  assert.equal(isMajorApprovalCost(100, 1000), false); // 10% and <= 500
+  assert.equal(isMajorApprovalCost(250, 1000), true); // 25% > 20%
+  assert.equal(isMajorApprovalCost(600, 10000), true); // > 500万
+
+  // Launch 2nd business at Year 5 and test sale (1st protected, 2nd sellable for cash)
+  let state = createInitialGameState('saas', '売却テスト社', 'ミナト', null, true);
+  state = { ...state, month: 49, cash: 2000 };
+
+  // Minor vs Major event classification for delegated businesses
+  const minorEvent = {
+    id: 'minor_test',
+    title: '小さなサーバー遅延',
+    description: '軽微な調整が必要',
+    category: 'common' as const,
+    choices: [
+      {
+        id: 'a',
+        label: '最適化',
+        hint: '資金-20万',
+        effects: { cash: -20, reputation: 0.1 },
+        outcomeText: '改善',
+      },
+    ],
+  };
+  const majorEvent = {
+    id: 'major_test',
+    title: '全社セキュリティ危機',
+    description: '大問題',
+    category: 'common' as const,
+    choices: [
+      {
+        id: 'a',
+        label: '緊急対応',
+        hint: '資金-700万',
+        effects: { cash: -700, reputation: -0.6 },
+        outcomeText: '収束',
+      },
+    ],
+  };
+  assert.equal(isMinorEventForDirector(minorEvent, state.businesses[0], state), true);
+  assert.equal(isMinorEventForDirector(majorEvent, state.businesses[0], state), false);
+
+  state = launchNewBusiness(state, 'food');
+  assert.equal(state.businesses.length, 2);
+  const primaryId = state.businesses[0].id;
+  const secondId = state.businesses[1].id;
+
+  // Primary business cannot be sold
+  const blockedSell = sellBusinessUnit(state, primaryId);
+  assert.equal(blockedSell.businesses.length, 2);
+
+  // 2nd business sells cleanly and adds sale price to company cash
+  const expectedPrice = calculateBusinessSalePrice(state.businesses[1], state);
+  assert.ok(expectedPrice >= 200);
+  const cashBeforeSell = state.cash;
+  const sold = sellBusinessUnit(state, secondId);
+  assert.equal(sold.businesses.length, 1);
+  assert.equal(sold.cash, cashBeforeSell + expectedPrice);
+  assert.equal(sold.activeBusinessId, primaryId);
+
+  // Resolving an Approval Queue item mutates state and removes item
+  const withApproval = {
+    ...sold,
+    approvalQueue: [
+      {
+        id: 'test_ap_1',
+        kind: 'large_investment' as const,
+        createdMonth: 49,
+        title: 'テスト大型投資',
+        description: 'テスト用の大型投資案件です',
+        reasonBadge: '大型投資',
+        urgency: 'high' as const,
+        costEstimate: 600,
+        options: [
+          {
+            id: 'approve',
+            label: '承認する',
+            hint: '現金-600万 / 知名度+50',
+            cashDelta: -600,
+            fameDelta: 50,
+            outcomeText: '承認しました',
+          },
+          {
+            id: 'reject',
+            label: '見送る',
+            hint: 'コスト0',
+            outcomeText: '見送りました',
+          },
+        ],
+      },
+    ],
+  };
+  const fameBefore = withApproval.fame;
+  const cashBeforeAp = withApproval.cash;
+  const resolved = resolveApprovalItem(withApproval, 'test_ap_1', 'approve');
+  assert.equal(resolved.approvalQueue.length, 0);
+  assert.equal(resolved.cash, cashBeforeAp - 600);
+  assert.equal(resolved.fame, fameBefore + 50);
+  assert.ok(resolved.lastApprovalOutcome !== null);
+
+  // v4 save migrates cleanly to v5 with default director/budget/approval fields
+  const v4Save = {
+    ...createInitialGameState('ec', 'v4互換テスト社', 'アオイ', null, true),
+    version: 4,
+    approvalQueue: undefined,
+    businesses: createInitialGameState('ec', 'v4互換テスト社', 'アオイ', null, true).businesses.map((b) => ({
+      ...b,
+      director: undefined,
+      directorPolicy: undefined,
+      monthlyBudgetCap: undefined,
+      delegationPaused: undefined,
+    })),
+  };
+  const migratedV5 = migrateGameState(v4Save as unknown as Partial<ReturnType<typeof createInitialGameState>>);
+  assert.equal(migratedV5.version, 5);
+  assert.equal(migratedV5.businesses[0].director, null);
+  assert.equal(migratedV5.businesses[0].directorPolicy, 'balanced');
+  assert.equal(migratedV5.businesses[0].monthlyBudgetCap, 150);
+  assert.equal(migratedV5.businesses[0].delegationPaused, false);
+  assert.deepEqual(migratedV5.approvalQueue, []);
+});
+

@@ -30,7 +30,84 @@ export type ActiveModal =
   | 'annual_unlock'
   | 'ipo_review'
   | 'exit_offer'
+  | 'approval'
   | 'gameover';
+
+export type DirectorPolicy = 'conservative' | 'balanced' | 'aggressive';
+
+export type DirectorStyleId =
+  | 'steady'
+  | 'balanced'
+  | 'challenger'
+  | 'trend_hunter'
+  | 'quality_first'
+  | 'people_first';
+
+export interface BusinessDirector {
+  memberId: string;
+  appointedMonth: number;
+}
+
+export interface DirectorMonthlyReport {
+  month: number;
+  businessId: string;
+  businessName: string;
+  directorName: string;
+  directorStyleLabel: string;
+  policy: DirectorPolicy;
+  budgetCap: number;
+  budgetSpent: number;
+  plannedProjectName: string | null;
+  planReason: string;
+  hiredMemberName: string | null;
+  adPlanChangedTo: string | null;
+  budgetShortageNote: string | null;
+  minorEventHandled: string | null;
+  loyaltyWarning: string | null;
+  summaryLines: string[];
+}
+
+export type ApprovalItemKind =
+  | 'large_investment'
+  | 'company_crisis'
+  | 'director_loyalty_crisis';
+
+export interface ApprovalOption {
+  id: string;
+  label: string;
+  hint: string;
+  cashDelta?: number;
+  reputationDelta?: number;
+  customersDelta?: number;
+  fameDelta?: number;
+  loyaltyDelta?: number;
+  officeLevelTarget?: 2 | 3;
+  majorCampaignBoost?: boolean;
+  directorLeave?: boolean;
+  salaryRaise?: number;
+  outcomeText: string;
+}
+
+export interface ApprovalQueueItem {
+  id: string;
+  kind: ApprovalItemKind;
+  title: string;
+  description: string;
+  businessId?: string;
+  businessName?: string;
+  targetMemberId?: string;
+  costAmount?: number;
+  urgency: 'high' | 'normal';
+  createdMonth: number;
+  reasonBadge: string;
+  options: ApprovalOption[];
+}
+
+export interface ApprovalOutcomeNotice {
+  title: string;
+  outcomeText: string;
+  deltas: string[];
+}
 
 export type StockLotLevel = 'low' | 'standard' | 'high';
 
@@ -227,6 +304,12 @@ export interface BusinessUnit {
   lastMonthRevenue: number;
   lastMonthProfit: number;
   lastMonthCashFlow: number;
+  // 事業部長と自動経営
+  director: BusinessDirector | null;
+  directorPolicy: DirectorPolicy;
+  monthlyBudgetCap: number; // 万円/月 (部長の任意支出ハードキャップ)
+  delegationPaused: boolean; // trueで一時的に手動操作へ切替
+  lastDirectorReport: DirectorMonthlyReport | null;
 }
 
 export interface BusinessPLRecord {
@@ -278,6 +361,7 @@ export interface MonthlyRecord {
   competitorShares?: { id: string; name: string; share: number }[];
   competitorHeadline?: string;
   competitorCustomerImpact?: number;
+  directorReports?: DirectorMonthlyReport[];
 }
 
 export interface FundingMilestone {
@@ -480,4 +564,7 @@ export interface GameState {
   totalRevenueAccum: number;
   consecutiveProfitMonths: number;
   recentLog: string[];
+  // 決裁キュー（重要事項のみ起案）
+  approvalQueue: ApprovalQueueItem[];
+  lastApprovalOutcome: ApprovalOutcomeNotice | null;
 }
