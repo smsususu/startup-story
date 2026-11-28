@@ -1,0 +1,124 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: 'M PLUS 1p', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Meiryo', sans-serif;
+    --font-pixel: 'DotGothic16', 'M PLUS 1p', monospace;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100dvh;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #1f242d;
+    color: #1c1917;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-pixel {
+  font-family: var(--font-pixel);
+}
+
+.font-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Tactile retro pixel card border & offset shadow */
+.pixel-panel {
+  background-color: #fdfbf7;
+  border: 2px solid #1e1b18;
+  box-shadow: 0 3px 0 #1e1b18;
+}
+
+.pixel-panel-dark {
+  background-color: #262c38;
+  border: 2px solid #0f131a;
+  box-shadow: 0 3px 0 #0f131a;
+}
+
+.pixel-btn {
+  border: 2px solid #1e1b18;
+  box-shadow: 0 3px 0 #1e1b18;
+  transition: transform 80ms ease, box-shadow 80ms ease, background-color 120ms ease;
+}
+
+.pixel-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #1e1b18;
+}
+
+.pixel-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.pixel-btn-guided {
+  animation: guidePulse 1.4s ease-in-out infinite;
+}
+
+@keyframes guidePulse {
+  0%, 100% {
+    box-shadow: 0 3px 0 #1e1b18, 0 0 0 0 rgba(245, 158, 11, 0.75);
+  }
+  50% {
+    box-shadow: 0 3px 0 #1e1b18, 0 0 0 5px rgba(245, 158, 11, 0.25);
+  }
+}
+
+/* Subtle architectural grid backdrop for desktop outer canvas */
+.desktop-backdrop {
+  background-color: #1c212b;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* Custom sleek scrollbar inside modals */
+.modal-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.modal-scroll::-webkit-scrollbar-track {
+  background: #ebe5d8;
+}
+.modal-scroll::-webkit-scrollbar-thumb {
+  background: #8c8275;
+  border-radius: 3px;
+}
+
+/* Smooth 1-line industry news ticker marquee */
+@keyframes newsTickerScroll {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.news-ticker-track {
+  display: inline-flex;
+  white-space: nowrap;
+  animation: newsTickerScroll 18s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .news-ticker-track {
+    animation: none;
+  }
+}
+

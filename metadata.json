@@ -1,0 +1,6 @@
+{
+  "name": "スタートアップ一代記",
+  "description": "ドット絵で楽しむスマートフォン向けスタートアップ会社経営シミュレーションゲーム。4つの業種から起業し、プロダクト開発・採用・資金調達を経てIPOや買収を目指そう。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

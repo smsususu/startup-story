@@ -1,0 +1,116 @@
+import { useState } from 'react';
+import { CANDIDATE_POOL, PERSONALITY_META } from '../../game/data/candidates';
+import { COMPANY_TYPES } from '../../game/data/companyTypes';
+import { getMaxMembers } from '../../game/engine';
+import { GameState, MemberRole } from '../../game/types';
+import { PixelAvatar } from '../PixelAvatar';
+import { ModalFrame } from './ModalFrame';
+
+interface RecruitModalProps {
+  state: GameState;
+  onClose: () => void;
+  onHire: (candidateId: string) => void;
+}
+
+export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
+  const cfg = COMPANY_TYPES[state.companyType];
+  const maxMembers = getMaxMembers(state);
+  const isFull = state.members.length >= maxMembers;
+  const [roleFilter, setRoleFilter] = useState<'all' | MemberRole>('all');
+
+  const available = CANDIDATE_POOL.filter(
+    (c) => !state.recruitedIds.includes(c.id) && (roleFilter === 'all' || c.role === roleFilter),
+  );
+
+  return (
+    <ModalFrame
+      title="メンバー採用"
+      subtitle={`現在 ${state.members.length}/${maxMembers}名 · 手元資金 ${Math.round(state.cash).toLocaleString()}万円`}
+      headerBg="#0f766e"
+      onClose={onClose}
+    >
+      <div className="flex flex-col gap-3">
+        {isFull && (
+          <div className="p-2.5 bg-amber-50 border-2 border-amber-500 rounded-lg text-[13px] font-bold text-amber-950">
+            オフィスが満員です！知名度を上げてオフィスを拡張する（知名度30／200）と枠が増えます。
+          </div>
+        )}
+
+        {/* Role filter tabs */}
+        <div className="grid grid-cols-4 gap-1 p-1 bg-stone-200 border-2 border-[#1e1b18] rounded-lg">
+          {(
+            [
+              { id: 'all', label: 'すべて' },
+              { id: 'maker', label: cfg.roleNames.maker },
+              { id: 'presenter', label: cfg.roleNames.presenter },
+              { id: 'seller', label: cfg.roleNames.seller },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setRoleFilter(tab.id)}
+              className={`min-h-[36px] px-1 rounded text-[12px] font-extrabold truncate transition-colors ${
+                roleFilter === tab.id
+                  ? 'bg-[#1e1b18] text-amber-300'
+                  : 'text-[#1e1b18] hover:bg-white/70'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="text-[12px] font-bold text-stone-600">
+          採用候補：{available.length}名（全{CANDIDATE_POOL.length}名中）
+        </div>
+
+        <div className="flex flex-col gap-2.5">
+          {available.map((c) => {
+            const pMeta = PERSONALITY_META[c.personality];
+            const canAfford = state.cash >= c.hiringFee;
+            return (
+              <div key={c.id} className="pixel-panel p-3 rounded-lg flex flex-col gap-2">
+                <div className="flex items-start gap-2.5">
+                  <div className="bg-stone-100 border-2 border-[#1e1b18] rounded p-0.5">
+                    <PixelAvatar appearance={c.appearance} size={46} />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[15px] font-extrabold truncate">{c.name}</span>
+                      <span className="text-[12px] font-bold text-teal-800 shrink-0">
+                        {cfg.roleNames[c.role]}
+                      </span>
+                    </div>
+                    <div className="text-[12px] text-stone-600 font-bold">
+                      性格：{pMeta.label}（{pMeta.desc}）
+                    </div>
+                    <div className="text-[12px] text-stone-700 mt-0.5">{c.bio}</div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-200">
+                  <div className="text-[12px] font-num font-bold text-[#1e1b18] flex flex-wrap gap-x-3 gap-y-0.5">
+                    <span>専門力 {c.skill}</span>
+                    <span>機動力 {c.speed}</span>
+                    <span>月給 {c.salary}万</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isFull || !canAfford}
+                    onClick={() => onHire(c.id)}
+                    aria-label={`${c.name}を採用する（採用費${c.hiringFee}万円）`}
+                    className="pixel-btn min-h-[40px] px-3 bg-teal-600 hover:bg-teal-500 text-white rounded-md text-[13px] font-extrabold shrink-0"
+                  >
+                    採用（{c.hiringFee}万）
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </ModalFrame>
+  );
+}
