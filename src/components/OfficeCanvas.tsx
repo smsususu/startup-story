@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
+import { Building2, X } from 'lucide-react';
 import { COMPANY_TYPES } from '../game/data/companyTypes';
 import { SPEECH_BUBBLES } from '../game/data/texts';
-import { getDevPhaseDurationSec } from '../game/engine';
+import {
+  canLaunchNewBusiness,
+  getActiveBusiness,
+  getDevPhaseDurationSec,
+  getMaxBusinessCount,
+  hasAnyQueuedProject,
+} from '../game/engine';
 import { CharPose, drawDeskStation, drawOfficeBackdrop, getCharacterSprite } from '../game/pixelArt';
 import { ActiveProject, GameState, Member } from '../game/types';
 
@@ -11,6 +18,9 @@ interface OfficeCanvasProps {
   onIntervention?: (kind: 'snack' | 'bugfix') => void;
   onSkipDev?: () => void;
   onBeginDev?: () => void;
+  onOpenPortfolio?: () => void;
+  onSelectBusiness?: (businessId: string) => void;
+  onDismissMigrationNotice?: () => void;
   demoMode?: boolean;
 }
 
@@ -98,6 +108,9 @@ export function OfficeCanvas({
   onIntervention,
   onSkipDev,
   onBeginDev,
+  onOpenPortfolio,
+  onSelectBusiness,
+  onDismissMigrationNotice,
   demoMode = false,
 }: OfficeCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -470,6 +483,7 @@ export function OfficeCanvas({
     onCheer?.();
   };
 
+  const activeBiz = getActiveBusiness(state);
   const cfg = COMPANY_TYPES[state.companyType];
   const trendLabel = cfg.axisA.find((a) => a.id === state.currentTrendAxisA)?.label ?? '';
   const nextTrendLabel = cfg.axisA.find((a) => a.id === state.nextTrendAxisA)?.label ?? '';
@@ -477,12 +491,88 @@ export function OfficeCanvas({
   const devDuration = getDevPhaseDurationSec(state);
   const canSnack = state.devInterventionsLeft > 0 && state.cash >= 15;
   const canBugfix = state.devInterventionsLeft > 0;
+  const maxBiz = getMaxBusinessCount(state);
+  const canLaunchNew = canLaunchNewBusiness(state);
+  const anyQueued = hasAnyQueuedProject(state);
 
   return (
     <div
       className="relative flex-1 min-h-0 w-full flex flex-col bg-[#1e1b18] overflow-hidden select-none"
       data-testid="office-viewport"
     >
+      {/* Business Switcher & Portfolio Strip */}
+      {!demoMode && (
+        <div
+          data-testid="business-switcher-bar"
+          className="flex items-center justify-between gap-1.5 px-2 py-1 bg-[#fdfbf7] text-[#1e1b18] border-b-2 border-[#1e1b18] shrink-0"
+        >
+          <button
+            type="button"
+            data-testid="open-portfolio-btn"
+            onClick={() => onOpenPortfolio?.()}
+            className={`min-h-[28px] px-2 border-2 border-[#1e1b18] rounded text-[11px] font-extrabold flex items-center gap-1 shrink-0 transition-colors ${
+              canLaunchNew
+                ? 'bg-amber-300 hover:bg-amber-400 text-[#1e1b18]'
+                : 'bg-white hover:bg-stone-100 text-[#1e1b18]'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            事業一覧({state.businesses.length}/{maxBiz})
+            {canLaunchNew && <span className="text-red-700">NEW</span>}
+          </button>
+
+          {state.businesses.length > 1 ? (
+            <div className="flex items-center gap-1 overflow-x-auto min-w-0">
+              {state.businesses.map((biz, idx) => {
+                const bCfg = COMPANY_TYPES[biz.type];
+                const selected = biz.id === state.activeBusinessId;
+                return (
+                  <button
+                    key={biz.id}
+                    type="button"
+                    data-testid={`switch-biz-${biz.type}`}
+                    onClick={() => onSelectBusiness?.(biz.id)}
+                    className={`min-h-[26px] px-2 border border-[#1e1b18] rounded text-[11px] font-extrabold whitespace-nowrap shrink-0 ${
+                      selected ? 'text-white' : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
+                    }`}
+                    style={selected ? { backgroundColor: bCfg.accentColor } : undefined}
+                  >
+                    {idx + 1}.{bCfg.shortName}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 min-w-0 text-[11px] font-extrabold truncate">
+              <span
+                className="w-2.5 h-2.5 border border-[#1e1b18] shrink-0"
+                style={{ backgroundColor: cfg.accentColor }}
+              />
+              <span className="truncate">操作中：{activeBiz.name}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Legacy Save Migration Notice Banner (dismissible 1-line) */}
+      {!demoMode && state.migrationNotice && (
+        <div
+          data-testid="migration-notice-banner"
+          className="flex items-center justify-between gap-2 px-2.5 py-1 bg-sky-100 text-sky-950 border-b border-sky-400 text-[11px] font-bold shrink-0"
+        >
+          <span className="leading-snug">{state.migrationNotice}</span>
+          <button
+            type="button"
+            data-testid="dismiss-migration-notice"
+            onClick={() => onDismissMigrationNotice?.()}
+            aria-label="お知らせを閉じる"
+            className="p-0.5 text-sky-900 hover:bg-sky-200 rounded shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Top micro ticker inside office frame: Trend + Market Environment */}
       {!demoMode && (
         <div className="flex items-center justify-between gap-2 px-2.5 py-1 bg-[#2a2520] text-[#faf6ee] text-[12px] border-b border-stone-700 shrink-0">
@@ -581,7 +671,7 @@ export function OfficeCanvas({
         )}
 
         {/* Active Development Progress & Intervention Bar */}
-        {!demoMode && state.activeProjects.length > 0 && (
+        {!demoMode && anyQueued && (
           <div className="absolute bottom-2 left-2 right-2 flex flex-col gap-1.5">
             {isDeveloping ? (
               <div

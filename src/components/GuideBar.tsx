@@ -5,13 +5,16 @@ import { ActiveModal, GameState } from '../game/types';
 interface GuideBarProps {
   state: GameState;
   onOpenModal: (modal: ActiveModal) => void;
+  onOpenPortfolio: () => void;
 }
 
-export function GuideBar({ state, onOpenModal }: GuideBarProps) {
+export function GuideBar({ state, onOpenModal, onOpenPortfolio }: GuideBarProps) {
   const guide = getNextGuideAction(state);
 
   const handleClick = () => {
-    if (guide.targetDock) {
+    if (guide.targetDock === 'portfolio') {
+      onOpenPortfolio();
+    } else if (guide.targetDock) {
       onOpenModal(guide.targetDock);
     }
   };

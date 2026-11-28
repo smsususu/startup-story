@@ -114,7 +114,7 @@ export function StatusBar({
         </div>
       </div>
 
-      {/* Phase Status Strip + Post-PMF compact Runway & Burn Rate readout */}
+      {/* Phase Status Strip + Cash Runway readout */}
       <div className="flex items-center justify-between gap-2 py-1 border-b border-stone-200 text-[12px]">
         <div className="flex items-center gap-1.5 min-w-0">
           <span
@@ -148,29 +148,31 @@ export function StatusBar({
             }`}
           >
             {runway.isProfitable
-              ? '黒字'
+              ? '現金黒字'
               : `残${runway.months?.toFixed(1) ?? '0.0'}ヶ月 / 焼-${runway.netBurn}万`}
           </div>
         ) : (
           <div className="font-num font-bold text-stone-600 shrink-0 whitespace-nowrap">
-            シェア {state.playerMarketShare}%
+            {state.businesses.length > 1
+              ? `${state.businesses.length}事業運営中`
+              : `シェア ${state.playerMarketShare}%`}
           </div>
         )}
       </div>
 
-      {/* Row 2: Stage-Adaptive Primary KPIs */}
+      {/* Row 2: Company-Wide KPIs (全社の現金・ランウェイ・全社顧客・全社評判) */}
       {isSeed ? (
         <div className="grid grid-cols-4 gap-1 pt-1.5 text-center" data-testid="kpi-row-seed">
-          {/* Cash */}
+          {/* Company Cash */}
           <div className="bg-stone-50 border border-stone-300 rounded px-1 py-1">
-            <div className="text-[12px] text-stone-600 leading-none">資金</div>
+            <div className="text-[11px] text-stone-600 leading-none">全社現金</div>
             <div className="font-num text-[14px] font-bold text-[#1e1b18] mt-0.5 leading-tight truncate">
               {Math.round(state.cash).toLocaleString()}
               <span className="text-[11px] font-sans font-normal">万</span>
             </div>
           </div>
 
-          {/* Runway (Primary KPI in Seed stage) */}
+          {/* Cash Runway */}
           <div
             className={`border rounded px-1 py-1 ${
               isRunwayDanger
@@ -182,10 +184,10 @@ export function StatusBar({
                     : 'bg-stone-50 border-stone-300 text-[#1e1b18]'
             }`}
           >
-            <div className="text-[12px] leading-none font-bold">ランウェイ</div>
+            <div className="text-[11px] leading-none font-bold">ランウェイ</div>
             <div className="font-num text-[14px] font-bold mt-0.5 leading-tight truncate">
               {runway.isProfitable ? (
-                <span className="font-sans text-[13px] font-extrabold">黒字経営</span>
+                <span className="font-sans text-[12px] font-extrabold">黒字推移</span>
               ) : (
                 <>
                   {runway.months?.toFixed(1) ?? '0.0'}
@@ -195,19 +197,17 @@ export function StatusBar({
             </div>
           </div>
 
-          {/* Customers */}
+          {/* Company Total Customers */}
           <div className="bg-stone-50 border border-stone-300 rounded px-1 py-1">
-            <div className="text-[12px] text-stone-600 leading-none truncate">
-              {cfg.customerLabel}
-            </div>
+            <div className="text-[11px] text-stone-600 leading-none truncate">全社顧客</div>
             <div className="font-num text-[14px] font-bold text-[#1e1b18] mt-0.5 leading-tight truncate">
               {state.customers.toLocaleString()}
             </div>
           </div>
 
-          {/* Reputation & Fame */}
+          {/* Company Brand Reputation & Fame */}
           <div className="bg-stone-50 border border-stone-300 rounded px-1 py-1">
-            <div className="text-[12px] text-stone-600 leading-none">評判 / 知名</div>
+            <div className="text-[11px] text-stone-600 leading-none">全社評判</div>
             <div className="font-num text-[14px] font-bold text-[#1e1b18] mt-0.5 leading-tight truncate">
               ★{state.reputation.toFixed(1)}
               <span className="text-[11px] text-stone-500 ml-0.5">/{state.fame}</span>
@@ -216,16 +216,16 @@ export function StatusBar({
         </div>
       ) : (
         <div className="grid grid-cols-4 gap-1 pt-1.5 text-center" data-testid="kpi-row-growth">
-          {/* Cash */}
+          {/* Company Cash */}
           <div className="bg-stone-50 border border-stone-300 rounded px-1 py-1">
-            <div className="text-[12px] text-stone-600 leading-none">資金</div>
+            <div className="text-[11px] text-stone-600 leading-none">全社現金</div>
             <div className="font-num text-[14px] font-bold text-[#1e1b18] mt-0.5 leading-tight truncate">
               {Math.round(state.cash).toLocaleString()}
               <span className="text-[11px] font-sans font-normal">万</span>
             </div>
           </div>
 
-          {/* MoM Growth Rate (Primary KPI in PMF+) */}
+          {/* MoM Growth Rate */}
           <div
             className={`border rounded px-1 py-1 ${
               momGrowth !== null && momGrowth >= 15
@@ -235,7 +235,7 @@ export function StatusBar({
                   : 'bg-blue-50 border-blue-500 text-blue-950'
             }`}
           >
-            <div className="text-[12px] leading-none font-bold">前月比成長</div>
+            <div className="text-[11px] leading-none font-bold">全社前月比</div>
             <div className="font-num text-[14px] font-bold mt-0.5 leading-tight truncate">
               {momGrowth === null
                 ? '計測中'
@@ -243,10 +243,10 @@ export function StatusBar({
             </div>
           </div>
 
-          {/* Valuation & Milestone Progress (Primary KPI in PMF+) */}
+          {/* Total Valuation */}
           <div className="bg-amber-50 border border-amber-500 rounded px-1 py-1 text-amber-950">
-            <div className="text-[12px] leading-none font-bold truncate">
-              {milestonePct !== null ? `ノルマ ${milestonePct}%` : '企業評価額'}
+            <div className="text-[11px] leading-none font-bold truncate">
+              {milestonePct !== null ? `ノルマ ${milestonePct}%` : '全社評価額'}
             </div>
             <div className="font-num text-[14px] font-bold mt-0.5 leading-tight truncate">
               {valuation.toLocaleString()}
@@ -254,11 +254,11 @@ export function StatusBar({
             </div>
           </div>
 
-          {/* Market Share & Reputation */}
+          {/* Total Customers / Brand Reputation */}
           <div className="bg-stone-50 border border-stone-300 rounded px-1 py-1">
-            <div className="text-[12px] text-stone-600 leading-none">シェア / 評判</div>
-            <div className="font-num text-[14px] font-bold text-[#1e1b18] mt-0.5 leading-tight truncate">
-              {state.playerMarketShare}%
+            <div className="text-[11px] text-stone-600 leading-none">顧客 / 評判</div>
+            <div className="font-num text-[13px] font-bold text-[#1e1b18] mt-0.5 leading-tight truncate">
+              {state.customers.toLocaleString()}
               <span className="text-[11px] text-amber-700 ml-0.5">★{state.reputation.toFixed(1)}</span>
             </div>
           </div>

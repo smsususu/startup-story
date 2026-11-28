@@ -6,6 +6,7 @@ import {
   getSynergyLabel,
 } from '../../game/data/companyTypes';
 import {
+  getActiveBusiness,
   getAvailableAxisA,
   getAvailableAxisB,
   getDevPhaseDurationSec,
@@ -33,6 +34,7 @@ interface PlanningModalProps {
 const ROLES: MemberRole[] = ['maker', 'presenter', 'seller'];
 
 export function PlanningModal({ state, onClose, onStartProject }: PlanningModalProps) {
+  const activeBiz = getActiveBusiness(state);
   const cfg = COMPANY_TYPES[state.companyType];
   const availA = useMemo(() => getAvailableAxisA(state), [state]);
   const availB = useMemo(() => getAvailableAxisB(state), [state]);
@@ -81,7 +83,8 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
 
   const ecDeposit = state.companyType === 'ec' ? (stockLot === 'low' ? 15 : stockLot === 'standard' ? 35 : 70) : 0;
   const canAfford = state.cash >= ecDeposit;
-  const canQueueSecond = maxSlots === 2 && state.activeProjects.length === 0 && state.phase === 'decision';
+  const canQueueMultiBiz =
+    state.businesses.length > 1 && state.phase === 'decision' && state.activeProjects.length === 0;
 
   const handleLaunch = (launchDevImmediately: boolean) => {
     if (openSlot === undefined || !canAfford) return;
@@ -99,7 +102,7 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
 
   return (
     <ModalFrame
-      title="新規プロダクト企画"
+      title={`${activeBiz.name} · 新規企画`}
       subtitle={`開発枠 ${state.activeProjects.length}/${maxSlots} · 流行：${trendLabel}（次期：${nextTrendLabel}）`}
       headerBg={cfg.accentDark}
       onClose={onClose}
@@ -110,7 +113,7 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
             onClick={onClose}
             className="pixel-btn w-full min-h-[46px] bg-stone-200 text-[#1e1b18] rounded-lg text-[15px] font-extrabold"
           >
-            現在すべての開発枠が稼働中です（閉じる）
+            この事業の開発枠は稼働中です（閉じる）
           </button>
         ) : (
           <div className="flex flex-col gap-1.5">
@@ -125,14 +128,14 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
                 ? `手付${ecDeposit}万円で開発スタート！（約${devDuration}秒）`
                 : `開発スタート！（約${devDuration}秒）`}
             </button>
-            {canQueueSecond && (
+            {canQueueMultiBiz && (
               <button
                 type="button"
                 onClick={() => handleLaunch(false)}
                 disabled={!canAfford}
                 className="pixel-btn w-full min-h-[38px] bg-stone-100 text-[#1e1b18] rounded-lg text-[13px] font-bold"
               >
-                枠1に予約して2枠目も組む（時間は停止のまま）
+                この事業に予約して他事業も企画する（時間停止のまま）
               </button>
             )}
           </div>
@@ -142,7 +145,7 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
       <div className="flex flex-col gap-4">
         {openSlot === undefined && (
           <div className="p-3 bg-amber-50 border-2 border-amber-500 rounded-lg text-[13px] font-bold text-amber-950">
-            すべての開発枠が稼働中です。進行中のリリースを待つか、5年目突入（または拡大期到達）で2枠目が解放されます！
+            この事業はすでに企画がセットされています。別の事業に切り替えて企画するか、オフィス画面から開発スタートしてください！
           </div>
         )}
 

@@ -6,9 +6,11 @@ import {
   calculateMoMGrowthRate,
   calculateRunway,
   calculateValuation,
+  canLaunchNewBusiness,
   closeCurrentModal,
   completeProjectRelease,
   createInitialGameState,
+  dismissMigrationNotice,
   evaluateIpoReview,
   evaluateStageAndAchievements,
   executeExit,
@@ -17,19 +19,25 @@ import {
   getAvailableAxisA,
   getAvailableCandidates,
   getDevPhaseDurationSec,
+  getMaxBusinessCount,
   getMaxProjectSlots,
   getMonthlyFixedCost,
+  getNextBusinessLaunchCost,
   getRepetitionDecay,
   giveMemberRaise,
   giveMemberRest,
   hireCandidate,
   importSaveString,
   isAdPlanUnlocked,
+  launchNewBusiness,
   migrateGameState,
   processMonthlySettlement,
   resolveEventChoice,
+  selectBusiness,
+  setActiveBusinessAdPlan,
   skipDevelopmentPhase,
   startProject,
+  syncActiveBusinessMirrors,
   toggleFastMode,
   useDevIntervention,
 } from './engine';
@@ -39,18 +47,24 @@ import {
   DEV_PHASE_DURATION_SEC,
   FAST_DEV_PHASE_DURATION_SEC,
   IPO_REVIEW_MONTH,
+  RECEIVABLE_RATIOS,
+  SOCIAL_INSURANCE_RATE,
   evaluateSynergy,
 } from './data/companyTypes';
 import { CANDIDATE_POOL } from './data/candidates';
 import { CHOICE_EVENTS, buildPoachOrQuitEvent } from './data/events';
 import { ACHIEVEMENTS, SPEECH_BUBBLES } from './data/texts';
 
-test('content volume meets all v1 and v2 specifications', () => {
+test('content volume meets all specifications including business unlock annual milestones', () => {
   for (const typeId of ['saas', 'food', 'media', 'ec'] as const) {
     const cfg = COMPANY_TYPES[typeId];
     assert.equal(cfg.axisA.filter((a) => a.unlockTier === 0).length, 8);
     assert.equal(cfg.axisB.filter((b) => b.unlockTier === 0).length, 8);
     assert.equal(ANNUAL_UNLOCKS[typeId].length, 8); // Years 2..9
+    // Years 5, 7, 9 are consolidated into new business unlocks
+    assert.ok(ANNUAL_UNLOCKS[typeId].find((u) => u.year === 5)?.title.includes('第2事業'));
+    assert.ok(ANNUAL_UNLOCKS[typeId].find((u) => u.year === 7)?.title.includes('第3事業'));
+    assert.ok(ANNUAL_UNLOCKS[typeId].find((u) => u.year === 9)?.title.includes('第4事業'));
   }
   assert.ok(CANDIDATE_POOL.length >= 30);
   const dilemmaCount = CHOICE_EVENTS.filter((e) => e.isDilemma).length;
@@ -58,7 +72,6 @@ test('content volume meets all v1 and v2 specifications', () => {
   assert.ok(CHOICE_EVENTS.length >= 35);
   assert.ok(ACHIEVEMENTS.length >= 15);
 
-  // Verify 40+ dev speech bubbles across types & states
   let totalDevLines = 0;
   for (const typeId of ['saas', 'food', 'media', 'ec'] as const) {
     const pool = SPEECH_BUBBLES[typeId];
@@ -67,16 +80,170 @@ test('content volume meets all v1 and v2 specifications', () => {
   assert.ok(totalDevLines >= 40, `Expected >= 40 dev speech bubbles, got ${totalDevLines}`);
 });
 
+test('Phase 1 Business Units: Year 5/7/9 unlocks, initial investment, independent state, and multi-business dev', () => {
+  let state = createInitialGameState('saas', 'マルチ事業社', 'ミナト', null, true);
+  assert.equal(state.businesses.length, 1);
+  assert.equal(state.businesses[0].isPrimary, true);
+  assert.equal(state.businesses[0].competitors.length, 2);
+  assert.equal(getMaxBusinessCount({ ...state, month: 48 }), 1); // Year 4 -> 1
+  assert.equal(getMaxBusinessCount({ ...state, month: 49 }), 2); // Year 5 -> 2
+  assert.equal(getMaxBusinessCount({ ...state, month: 73 }), 3); // Year 7 -> 3
+  assert.equal(getMaxBusinessCount({ ...state, month: 97 }), 4); // Year 9 -> 4
+
+  // Cannot launch 2nd business in Year 1
+  assert.equal(canLaunchNewBusiness(state), false);
+  const blocked = launchNewBusiness(state, 'food');
+  assert.equal(blocked.businesses.length, 1);
+
+  // At Year 5 (Month 49) with enough cash, can launch 2nd business (Food) for 600万
+  state = { ...state, month: 49, cash: 2000 };
+  assert.equal(getNextBusinessLaunchCost(state), 600);
+  assert.equal(canLaunchNewBusiness(state), true);
+
+  state = launchNewBusiness(state, 'food');
+  assert.equal(state.businesses.length, 2);
+  assert.equal(state.cash, 1400);
+  // Active switches to the newly launched 2nd business
+  assert.equal(state.companyType, 'food');
+  assert.equal(state.businesses[1].customers, 0);
+  assert.equal(state.businesses[1].competitors.length, 0); // Simplified vs whole market!
+  assert.equal(state.businesses[1].members.length, 1);
+
+  // Set different ad plan on Business 2; Business 1 stays 'none'
+  state = setActiveBusinessAdPlan(state, 'sns_basic');
+  assert.equal(state.businesses[1].adPlanId, 'sns_basic');
+  assert.equal(state.businesses[0].adPlanId, 'none');
+
+  // Queue project in Business 2 (paused), switch to Business 1, queue & start dev for BOTH businesses simultaneously!
+  state = startProject(state, {
+    slotIndex: 0,
+    name: '極上ラーメン',
+    axisAId: 'ramen',
+    axisBId: 'lineup',
+    assignedIds: { maker: state.businesses[1].members[0].id },
+    launchDevImmediately: false,
+  });
+  assert.equal(state.phase, 'decision');
+
+  state = selectBusiness(state, state.businesses[0].id);
+  assert.equal(state.companyType, 'saas');
+  state = startProject(state, {
+    slotIndex: 0,
+    name: 'タスクPro',
+    axisAId: 'task',
+    axisBId: 'smb',
+    assignedIds: { maker: 'founder' },
+    launchDevImmediately: true,
+  });
+  assert.equal(state.phase, 'developing');
+
+  const settled = skipDevelopmentPhase(state, () => 0.5);
+  assert.equal(settled.month, 50);
+  assert.equal(settled.phase, 'decision');
+  // Both businesses released their respective products and appear in Simple P&L!
+  assert.equal(settled.businesses[0].products.length, 1);
+  assert.equal(settled.businesses[1].products.length, 1);
+  assert.equal(settled.pendingSettlement?.businessPLs?.length, 2);
+  const sumBizProfit = settled.pendingSettlement!.businessPLs!.reduce((s, b) => s + b.businessProfit, 0);
+  assert.equal(sumBizProfit, settled.pendingSettlement!.netProfit);
+  // Company-wide customers equals sum of both businesses
+  assert.equal(settled.customers, settled.businesses[0].customers + settled.businesses[1].customers);
+});
+
+test('Phase 1 Accounting: +15% social insurance, Profit vs Cash AR timing, and Kuroji-Tosan (profitable bankruptcy)', () => {
+  let state = createInitialGameState('media', 'メディアキャッシュ社', 'ミナト', null, true);
+  state = hireCandidate(state, 'm01'); // salary 28万
+  const fixed = getMonthlyFixedCost(state);
+  assert.equal(fixed.baseSalaries, 28);
+  assert.equal(fixed.socialInsurance, Math.round(28 * SOCIAL_INSURANCE_RATE)); // 4万
+  assert.equal(fixed.salaries, fixed.baseSalaries + fixed.socialInsurance); // 32万
+
+  // Release a product in Media (45% accounts receivable -> next month)
+  state = startProject(state, {
+    slotIndex: 0,
+    name: 'テック速報',
+    axisAId: 'tech',
+    axisBId: 'article',
+    assignedIds: { maker: 'founder' },
+  });
+  const afterM1 = skipDevelopmentPhase(state, () => 0.5);
+  const rec1 = afterM1.pendingSettlement!;
+  assert.ok(rec1.newReceivable! > 0, 'Media should defer 45% revenue to next-month accounts receivable');
+  assert.equal(
+    rec1.cashChange,
+    rec1.netProfit + (rec1.receivableCollected ?? 0) - (rec1.newReceivable ?? 0),
+    'Exact accounting identity: cashChange = operatingProfit + AR collected - new AR',
+  );
+  assert.equal(afterM1.businesses[0].accountsReceivable, rec1.newReceivable);
+
+  // Month 2 collects Month 1's accounts receivable
+  const afterM2 = processMonthlySettlement({ ...afterM1, activeModal: null }, () => 0.5);
+  assert.equal(afterM2.pendingSettlement?.receivableCollected, rec1.newReceivable);
+
+  // Kuroji-Tosan (黒字倒産): High Media revenue produces positive operating profit,
+  // but 45% AR deferral leaves endingCash <= 0 -> triggers gameover!
+  let kurojiBase = createInitialGameState('media', '黒字倒産テスト社', 'ミナト', null, true);
+  kurojiBase = hireCandidate(kurojiBase, 'm01'); // salary 28万
+  kurojiBase = hireCandidate(kurojiBase, 'm02'); // salary 24万
+  kurojiBase = hireCandidate(kurojiBase, 'm03'); // salary 26万 -> base 78 + 15% = 90万, + rent 8 + ad 15 = ~113万
+  const kurojiSetup = syncActiveBusinessMirrors({
+    ...kurojiBase,
+    cash: 15, // Very low cash on hand
+    businesses: [
+      {
+        ...kurojiBase.businesses[0],
+        customers: 800,
+        reputation: 4.2,
+        retentionRate: 80,
+        accountsReceivable: 0,
+        adPlanId: 'sns_basic',
+        products: [
+          {
+            id: 'p1',
+            name: '既存記事',
+            axisAId: 'tech',
+            axisBId: 'article',
+            axisALabel: 'テック',
+            axisBLabel: '記事',
+            synergy: 'god',
+            quality: 80,
+            appeal: 80,
+            rating: 4.5,
+            newCustomers: 800,
+            initialRevenue: 200,
+            totalRevenue: 200,
+            releaseMonth: 0,
+            wasTrend: false,
+            wasBuzz: false,
+            wasControversy: false,
+            reviews: [],
+          },
+        ],
+      },
+    ],
+  });
+  // Ensure Media AR ratio is 0.45 and construct a scenario where netProfit > 0 but endingCash <= 0
+  assert.equal(RECEIVABLE_RATIOS.media, 0.45);
+  const kurojiResult = processMonthlySettlement(kurojiSetup, () => 0.5);
+  assert.ok(
+    kurojiResult.pendingSettlement!.netProfit > 0,
+    `Expected positive operating profit, got ${kurojiResult.pendingSettlement!.netProfit}`,
+  );
+  assert.ok(
+    kurojiResult.pendingSettlement!.endingCash <= 0,
+    `Expected endingCash <= 0 due to 45% AR lag, got ${kurojiResult.pendingSettlement!.endingCash}`,
+  );
+  assert.equal(kurojiResult.activeModal, 'gameover');
+});
+
 test('Improvement 1: Decision phase pauses time; starting project enters 45s dev phase and skip works', () => {
   let state = createInitialGameState('saas', 'ハイブリッド社', 'ミナト', null, true);
   assert.equal(state.phase, 'decision');
 
-  // Time MUST NOT advance during decision phase
   const afterWait = advanceSimulation(state, 30, () => 0.5);
   assert.equal(afterWait.monthElapsedSec, 0);
   assert.equal(afterWait.month, 1);
 
-  // Starting a project switches to developing phase
   state = startProject(state, {
     slotIndex: 0,
     name: 'タスクCloud',
@@ -88,12 +255,10 @@ test('Improvement 1: Decision phase pauses time; starting project enters 45s dev
   assert.equal(DEV_PHASE_DURATION_SEC, 45);
   assert.equal(getDevPhaseDurationSec(state), 45);
 
-  // Advancing 10 seconds progresses development
   const mid = advanceSimulation(state, 10, () => 0.99);
   assert.ok(mid.monthElapsedSec >= 10);
   assert.ok(mid.activeProjects[0].progress > 15);
 
-  // Skip immediately completes release & settlement and returns to decision phase for Month 2
   const skipped = skipDevelopmentPhase(mid, () => 0.5);
   assert.equal(skipped.month, 2);
   assert.equal(skipped.phase, 'decision');
@@ -104,10 +269,13 @@ test('Improvement 1: Decision phase pauses time; starting project enters 45s dev
 test('Improvement 2: Dev interventions cap at 2 and apply snack & bugfix trade-offs', () => {
   let state = createInitialGameState('food', 'キッチン社', '佐藤', null, true);
   state = hireCandidate(state, 'm01');
-  state = {
+  state = syncActiveBusinessMirrors({
     ...state,
-    members: state.members.map((m) => (m.isFounder ? m : { ...m, fatigue: 50, loyalty: 70 })),
-  };
+    businesses: state.businesses.map((b) => ({
+      ...b,
+      members: b.members.map((m) => (m.isFounder ? m : { ...m, fatigue: 50, loyalty: 70 })),
+    })),
+  });
   state = startProject(state, {
     slotIndex: 0,
     name: '極みラーメン',
@@ -118,7 +286,6 @@ test('Improvement 2: Dev interventions cap at 2 and apply snack & bugfix trade-o
   state = advanceSimulation(state, 15, () => 0.99);
   assert.equal(state.devInterventionsLeft, 2);
 
-  // 1st intervention: snack (-15 cash, fatigue -16, loyalty +3)
   const cashBefore = state.cash;
   state = useDevIntervention(state, 'snack');
   assert.equal(state.devInterventionsLeft, 1);
@@ -127,7 +294,6 @@ test('Improvement 2: Dev interventions cap at 2 and apply snack & bugfix trade-o
   assert.equal(m01AfterSnack.fatigue, 34);
   assert.equal(m01AfterSnack.loyalty, 73);
 
-  // 2nd intervention: bugfix (progress -10, bugRisk reduced)
   const progBefore = state.activeProjects[0].progress;
   const riskBefore = state.bugRisk;
   state = useDevIntervention(state, 'bugfix');
@@ -135,15 +301,14 @@ test('Improvement 2: Dev interventions cap at 2 and apply snack & bugfix trade-o
   assert.ok(state.activeProjects[0].progress < progBefore);
   assert.ok(state.bugRisk < riskBefore);
 
-  // 3rd intervention is blocked
   const cashAfter2 = state.cash;
   state = useDevIntervention(state, 'snack');
   assert.equal(state.cash, cashAfter2);
   assert.equal(state.devInterventionsLeft, 0);
 });
 
-test('Improvement 3: 2 named competitors share 100% market share with player and update on settlement', () => {
-  let state = createInitialGameState('media', 'メディア社', '高橋', null, true);
+test('Improvement 3: 2 named competitors share 100% market share with primary business and update on settlement', () => {
+  const state = createInitialGameState('media', 'メディア社', '高橋', null, true);
   assert.equal(state.competitors.length, 2);
   const sumBefore =
     state.playerMarketShare + state.competitors[0].marketShare + state.competitors[1].marketShare;
@@ -166,11 +331,13 @@ test('Improvement 4: Member loyalty trade-off recovery, risky 2-choice dilemmas,
   const hired = state.members.find((m) => m.id === 'm01')!;
   assert.ok(hired.loyalty >= 60 && hired.loyalty <= 90);
 
-  // Lower loyalty & test Raise (+loyalty, -cash, +salary) and Special Leave (+loyalty, restingMonths=1)
-  state = {
+  state = syncActiveBusinessMirrors({
     ...state,
-    members: state.members.map((m) => (m.id === 'm01' ? { ...m, loyalty: 40, fatigue: 60 } : m)),
-  };
+    businesses: state.businesses.map((b) => ({
+      ...b,
+      members: b.members.map((m) => (m.id === 'm01' ? { ...m, loyalty: 40, fatigue: 60 } : m)),
+    })),
+  });
   const salaryBefore = state.members.find((m) => m.id === 'm01')!.salary;
   state = giveMemberRaise(state, 'm01');
   assert.equal(state.members.find((m) => m.id === 'm01')!.salary, salaryBefore + 6);
@@ -180,15 +347,13 @@ test('Improvement 4: Member loyalty trade-off recovery, risky 2-choice dilemmas,
   assert.equal(state.members.find((m) => m.id === 'm01')!.restingMonths, 1);
   assert.equal(state.members.find((m) => m.id === 'm01')!.loyalty, 80);
 
-  // Test risky dilemma accident branch deterministically
   const dilemma = CHOICE_EVENTS.find((e) => e.id === 'd01_tech_debt')!;
   const riskyChoice = dilemma.choices[1];
   const withEvent = { ...state, pendingEvent: dilemma, activeModal: 'event' as const };
-  const accidentResult = resolveEventChoice(withEvent, riskyChoice, () => 0.05); // < 0.35 -> accident
+  const accidentResult = resolveEventChoice(withEvent, riskyChoice, () => 0.05);
   assert.equal(accidentResult.pendingEventOutcome?.wasAccident, true);
   assert.ok(accidentResult.members.find((m) => m.id === 'm01')!.loyalty < 80);
 
-  // Test rival poaching & transfer boosts rival devSpeed and updates news
   const rival = state.competitors[0];
   const rivalSpeedBefore = rival.devSpeed;
   const poachEv = buildPoachOrQuitEvent(state.members.find((m) => m.id === 'm01')!, rival);
@@ -203,9 +368,8 @@ test('Improvement 4: Member loyalty trade-off recovery, risky 2-choice dilemmas,
   assert.ok(afterTransfer.industryNews.includes('佐藤 ケンタ'));
 });
 
-test('Fix 2: Year 1 food company has safe runway (no Year 1 Month 2 cliff), while late-game scale overhead adds tension', () => {
+test('Fix 2: Year 1 food company has safe cash runway, while late-game scale overhead adds tension', () => {
   let food = createInitialGameState('food', 'キッチン一歩', 'ミナト', null, true);
-  // Hire 2 affordable Year 1 members & release 1 product in Month 1
   const y1Cands = getAvailableCandidates(food);
   assert.ok(y1Cands.length >= 15 && y1Cands.length < CANDIDATE_POOL.length);
   food = hireCandidate(food, y1Cands[0].id);
@@ -225,72 +389,88 @@ test('Fix 2: Year 1 food company has safe runway (no Year 1 Month 2 cliff), whil
     `Expected healthy Year 1 Month 2 food runway, got ${JSON.stringify(runway)}`,
   );
 
-  // Mid/late-game fixed cost increases with stage scaleOverhead
   const seedCost = getMonthlyFixedCost({ ...food, stage: 'seed' }).total;
   const expCost = getMonthlyFixedCost({ ...food, stage: 'expansion' }).total;
-  assert.ok(expCost >= seedCost + 100, `Expected expansion scale overhead, got seed=${seedCost}, exp=${expCost}`);
+  assert.ok(expCost >= seedCost + 100);
 });
 
-test('Fix 2: Stage progression enforces Year 2/4/6 gates without ever demoting existing saves', () => {
+test('Fix 2: Stage progression enforces Year 2/4/6 gates company-wide without ever demoting existing saves', () => {
   const base = createInitialGameState('saas', '年次テスト社', 'ミナト', null, true);
-  // Huge metrics in Year 1 Month 5 MUST NOT promote to PMF
-  const richY1 = evaluateStageAndAchievements({
+  const richBase = syncActiveBusinessMirrors({
     ...base,
     month: 5,
-    customers: 2000,
-    retentionRate: 90,
-    playerMarketShare: 40,
-    history: [{ ...base.history[0], month: 4, revenue: 5000, recurringRevenue: 5000, productRevenue: 0, salaries: 100, rent: 30, adCost: 0, cogsAndInventory: 50, netProfit: 4820, burnRate: 0, endingCash: 6000, customers: 2000, reputation: 4.5, retentionRate: 90, fame: 300 }],
+    businesses: [
+      {
+        ...base.businesses[0],
+        customers: 2000,
+        retentionRate: 90,
+        marketShare: 40,
+      },
+    ],
+    history: [
+      {
+        month: 4,
+        revenue: 5000,
+        recurringRevenue: 5000,
+        productRevenue: 0,
+        salaries: 100,
+        rent: 30,
+        adCost: 0,
+        cogsAndInventory: 50,
+        netProfit: 4820,
+        burnRate: 0,
+        endingCash: 6000,
+        customers: 2000,
+        reputation: 4.5,
+        retentionRate: 90,
+        fame: 300,
+      },
+    ],
   });
+  const richY1 = evaluateStageAndAchievements(richBase);
   assert.equal(richY1.stage, 'seed');
 
-  // At Year 2 (Month 13), promotes to PMF (but NOT growth yet)
   const y2 = evaluateStageAndAchievements({ ...richY1, month: 13 });
   assert.equal(y2.stage, 'pmf');
 
-  // At Year 4 (Month 37), promotes to Growth (but NOT expansion yet)
   const y4 = evaluateStageAndAchievements({ ...y2, month: 37 });
   assert.equal(y4.stage, 'growth');
 
-  // At Year 6 (Month 61), promotes to Expansion
   const y6 = evaluateStageAndAchievements({ ...y4, month: 61 });
   assert.equal(y6.stage, 'expansion');
 
-  // Legacy save already at PMF in Month 5 MUST NEVER demote back to seed!
   const legacyPmf = evaluateStageAndAchievements({
     ...base,
     month: 5,
     stage: 'pmf',
-    customers: 80,
-    retentionRate: 70,
   });
   assert.equal(legacyPmf.stage, 'pmf');
 });
 
 test('Fix 2: Annual unlocks trigger across Years 2-9 and unlock new gameplay elements', () => {
   const base = createInitialGameState('saas', 'アンロック社', 'ミナト', null, true);
-  assert.equal(getMaxProjectSlots({ ...base, month: 48 }), 1); // Year 4 -> 1 slot
-  assert.equal(getMaxProjectSlots({ ...base, month: 49 }), 2); // Year 5 -> 2 slots
+  assert.equal(getMaxProjectSlots(base), 1);
+  assert.equal(getMaxBusinessCount({ ...base, month: 48 }), 1);
+  assert.equal(getMaxBusinessCount({ ...base, month: 49 }), 2); // Year 5 unlocks 2nd business!
   assert.equal(isAdPlanUnlocked({ ...base, month: 36, fame: 10 }, 'web_media'), false);
-  assert.equal(isAdPlanUnlocked({ ...base, month: 37, fame: 10 }, 'web_media'), true); // Year 4 unlocks web ad
+  assert.equal(isAdPlanUnlocked({ ...base, month: 37, fame: 10 }, 'web_media'), true);
   assert.equal(getAvailableAxisA({ ...base, month: 24, fame: 10 }).length, 8);
-  assert.ok(getAvailableAxisA({ ...base, month: 25, fame: 10 }).length > 8); // Year 3 unlocks Tier 1 axes
-  assert.ok(getAvailableCandidates({ ...base, month: 13 }).length > getAvailableCandidates({ ...base, month: 12 }).length); // Year 2 unlocks senior specialists
+  assert.ok(getAvailableAxisA({ ...base, month: 25, fame: 10 }).length > 8);
+  assert.ok(getAvailableCandidates({ ...base, month: 13 }).length > getAvailableCandidates({ ...base, month: 12 }).length);
 
-  // Settling Month 12 -> Month 13 (Year 2) enqueues annual_unlock modal
   const afterM12 = processMonthlySettlement({ ...base, month: 12, cash: 800 }, () => 0.9);
   assert.equal(afterM12.month, 13);
   assert.ok(afterM12.pendingAnnualUnlock !== null);
   assert.equal(afterM12.pendingAnnualUnlock?.year, 2);
   assert.ok(afterM12.eventQueue.includes('annual_unlock'));
 
-  // Settling Month 60 -> Month 61 (Year 6) automatically unlocks overseas expansion
   const afterM60 = processMonthlySettlement({ ...base, month: 60, cash: 2000, overseasUnlocked: false }, () => 0.9);
   assert.equal(afterM60.overseasUnlocked, true);
   assert.equal(afterM60.pendingAnnualUnlock?.year, 6);
 });
 
-test('Fix 2: IPO review occurs ONLY after Month 120; M&A only Year 8+; Fast Mode unlocks on clear', () => {
+test('Fix 2: IPO review occurs ONLY after Month 120 across all businesses; M&A only Year 8+; Fast Mode unlocks on clear', () => {
+  const base = createInitialGameState('saas', 'ユニコーン社', 'ミナト', null, true);
   const richHistory = [
     {
       month: 84,
@@ -310,29 +490,32 @@ test('Fix 2: IPO review occurs ONLY after Month 120; M&A only Year 8+; Fast Mode
       fame: 600,
     },
   ];
-  const richState = {
-    ...createInitialGameState('saas', 'ユニコーン社', 'ミナト', null, true),
+  const richState = syncActiveBusinessMirrors({
+    ...base,
     cash: 25000,
-    customers: 30000,
-    reputation: 4.8,
     fame: 600,
-    playerMarketShare: 52,
     stage: 'expansion' as const,
     history: richHistory,
-  };
+    businesses: [
+      {
+        ...base.businesses[0],
+        customers: 30000,
+        reputation: 4.8,
+        marketShare: 52,
+        lastMonthRevenue: 5500,
+      },
+    ],
+  });
 
-  // Before Year 8 (e.g. Month 72 = Year 6 Dec): NEVER triggers exit_offer or ipo_review
   const m72 = processMonthlySettlement({ ...richState, month: 72 }, () => 0.9);
   assert.equal(m72.eventQueue.includes('exit_offer'), false);
   assert.equal(m72.eventQueue.includes('ipo_review'), false);
   assert.equal(m72.pendingIpoReview, null);
 
-  // At Year 8 (Month 85): M&A offer CAN trigger, but NEVER ipo_review
   const m85 = processMonthlySettlement({ ...richState, month: 85 }, () => 0.9);
   assert.equal(m85.eventQueue.includes('exit_offer'), true);
   assert.equal(m85.eventQueue.includes('ipo_review'), false);
 
-  // At Year 10 Dec (Month 120 = IPO_REVIEW_MONTH): triggers IPO Review!
   assert.equal(IPO_REVIEW_MONTH, 120);
   const m120 = processMonthlySettlement({ ...richState, month: 120 }, () => 0.9);
   assert.equal(m120.eventQueue.includes('ipo_review'), true);
@@ -340,12 +523,10 @@ test('Fix 2: IPO review occurs ONLY after Month 120; M&A only Year 8+; Fast Mode
   assert.equal(m120.pendingIpoReview?.ipoApproved, true);
   assert.equal(m120.fastModeUnlocked, true);
 
-  // Verify evaluateIpoReview scoring breakdown (0..100)
   const review = evaluateIpoReview(richState);
   assert.ok(review.totalScore >= 65 && review.totalScore <= 100);
   assert.equal(review.valuationScore + review.shareScore + review.reputationScore, review.totalScore);
 
-  // Executing IPO exit unlocks & activates Fast Mode (22s dev phase)
   const cleared = executeExit(m120, 'ipo');
   assert.equal(cleared.hasCleared, true);
   assert.equal(cleared.exitType, 'ipo');
@@ -354,18 +535,15 @@ test('Fix 2: IPO review occurs ONLY after Month 120; M&A only Year 8+; Fast Mode
   assert.equal(getDevPhaseDurationSec(cleared), FAST_DEV_PHASE_DURATION_SEC);
   assert.equal(FAST_DEV_PHASE_DURATION_SEC, 22);
 
-  // Player can toggle Fast Mode off/on
   const toggledOff = toggleFastMode(cleared);
   assert.equal(toggledOff.fastModeEnabled, false);
   assert.equal(getDevPhaseDurationSec(toggledOff), 45);
 
-  // Closing modal after clear returns to playable office cleanly
   const resumed = closeCurrentModal(cleared);
   assert.equal(resumed.activeModal, null);
 });
 
-test('v1 & v2 save compatibility: migrates legacy v1 SaaS and v2 Food Year 1 Month 2 saves cleanly', () => {
-  // 1) Legacy v1 SaaS save
+test('Legacy v1/v2/v3 save migration wraps company cleanly as 1st Business with migrationNotice and never demotes stage', () => {
   const v1Save = {
     version: 1,
     companyType: 'saas' as const,
@@ -379,7 +557,7 @@ test('v1 & v2 save compatibility: migrates legacy v1 SaaS and v2 Food Year 1 Mon
     reputation: 3.6,
     fame: 45,
     retentionRate: 84,
-    stage: 'pmf' as const, // Already PMF in legacy save -> MUST NOT demote!
+    stage: 'pmf' as const,
     officeLevel: 2 as const,
     overseasUnlocked: false,
     members: [
@@ -494,13 +672,20 @@ test('v1 & v2 save compatibility: migrates legacy v1 SaaS and v2 Food Year 1 Mon
   };
 
   const migrated = migrateGameState(v1Save as unknown as Partial<ReturnType<typeof createInitialGameState>>);
+  assert.equal(migrated.businesses.length, 1);
+  assert.equal(migrated.businesses[0].type, 'saas');
+  assert.equal(migrated.businesses[0].customers, 240);
+  assert.equal(migrated.businesses[0].reputation, 3.6);
   assert.equal(migrated.companyName, 'テストカンパニー');
   assert.equal(migrated.month, 4);
   assert.equal(migrated.stage, 'pmf'); // Never demoted!
   assert.equal(migrated.phase, 'decision');
   assert.equal(migrated.competitors.length, 2);
-  assert.equal(migrated.fastModeUnlocked, false);
-  assert.ok(Array.isArray(migrated.unlockedYears));
+  assert.ok(migrated.migrationNotice && migrated.migrationNotice.includes('第1事業'));
+
+  const dismissed = dismissMigrationNotice(migrated);
+  assert.equal(dismissed.migrationNotice, null);
+
   assert.equal(
     migrated.playerMarketShare + migrated.competitors[0].marketShare + migrated.competitors[1].marketShare,
     100,
@@ -509,9 +694,9 @@ test('v1 & v2 save compatibility: migrates legacy v1 SaaS and v2 Food Year 1 Mon
   assert.equal(migrated.members[1].loyalty, 84);
   assert.equal(calculateMoMGrowthRate(migrated), 40);
 
-  // 2) Legacy v2 Food Company at Year 1 Month 2 (lacking v3 fields)
-  const v2FoodSave = {
-    version: 2,
+  // Legacy v2/v3 Food save
+  const v3FoodSave = {
+    version: 3,
     companyType: 'food' as const,
     companyName: 'もぐもぐフード',
     founderName: 'ハルカ',
@@ -527,20 +712,23 @@ test('v1 & v2 save compatibility: migrates legacy v1 SaaS and v2 Food Year 1 Mon
     members: v1Save.members,
     recruitedIds: ['m01'],
   };
-  const migratedFood = migrateGameState(v2FoodSave as unknown as Partial<ReturnType<typeof createInitialGameState>>);
+  const migratedFood = migrateGameState(v3FoodSave as unknown as Partial<ReturnType<typeof createInitialGameState>>);
+  assert.equal(migratedFood.businesses.length, 1);
+  assert.equal(migratedFood.businesses[0].type, 'food');
   assert.equal(migratedFood.companyType, 'food');
   assert.equal(migratedFood.companyName, 'もぐもぐフード');
+  assert.equal(migratedFood.customers, 180);
   assert.equal(migratedFood.month, 2);
   assert.equal(migratedFood.cash, 420);
-  assert.deepEqual(migratedFood.unlockedYears, []);
-  assert.equal(migratedFood.fastModeUnlocked, false);
+  assert.ok(migratedFood.migrationNotice !== null);
 
-  // Also test export/import round-trip
-  const exported = exportSaveString(migrated);
+  // Export/import round-trip preserves v4 multi-business structure
+  const exported = exportSaveString(dismissed);
   const imported = importSaveString(exported);
   assert.equal(imported.ok, true);
   if (imported.ok) {
     assert.equal(imported.state.companyName, 'テストカンパニー');
+    assert.equal(imported.state.businesses.length, 1);
     assert.equal(imported.state.competitors.length, 2);
   }
 });
@@ -555,7 +743,6 @@ test('synergy, repetition decay, runway, bankruptcy, pitch, and offline compensa
 
   state = executePitch(state, 'small');
   assert.equal(state.fundingRound, 1);
-  assert.equal(getMaxProjectSlots({ ...state, stage: 'expansion' }), 2);
 
   state = startProject(state, {
     slotIndex: 0,

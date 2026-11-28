@@ -42,6 +42,8 @@ export function MarketShareBar({
   const c1 = competitors[1];
   const s0 = c0?.marketShare ?? 0;
   const s1 = c1?.marketShare ?? 0;
+  const simplifiedRest = Math.max(0, 100 - playerShare);
+  const isSimplified = competitors.length === 0;
 
   return (
     <div
@@ -49,7 +51,7 @@ export function MarketShareBar({
       className="bg-white border-2 border-[#1e1b18] rounded-lg p-2.5 flex flex-col gap-2"
     >
       <div className="flex items-center justify-between text-[12px] font-extrabold">
-        <span>市場シェア争奪（合計100%）</span>
+        <span>{isSimplified ? '市場シェア（対・市場全体）' : '市場シェア争奪（合計100%）'}</span>
         <span className="font-num text-blue-700">自社 {playerShare}%</span>
       </div>
 
@@ -57,7 +59,11 @@ export function MarketShareBar({
       <div
         className="w-full h-5 border-2 border-[#1e1b18] rounded overflow-hidden flex font-num text-[11px] font-extrabold text-white"
         role="img"
-        aria-label={`市場シェア 自社${playerShare}%、${c0?.name ?? '競合A'}${s0}%、${c1?.name ?? '競合B'}${s1}%`}
+        aria-label={
+          isSimplified
+            ? `${companyName}の市場シェア ${playerShare}%、市場全体 ${simplifiedRest}%`
+            : `市場シェア 自社${playerShare}%、${c0?.name ?? '競合A'}${s0}%、${c1?.name ?? '競合B'}${s1}%`
+        }
       >
         <div
           className="h-full flex items-center justify-center transition-all duration-300"
@@ -65,21 +71,32 @@ export function MarketShareBar({
         >
           {playerShare >= 12 ? `${playerShare}%` : ''}
         </div>
-        {c0 && (
+        {isSimplified ? (
           <div
-            className="h-full bg-slate-600 flex items-center justify-center transition-all duration-300 border-l border-[#1e1b18]"
-            style={{ width: `${s0}%` }}
+            className="h-full bg-stone-500 flex items-center justify-center transition-all duration-300 border-l border-[#1e1b18]"
+            style={{ width: `${simplifiedRest}%` }}
           >
-            {s0 >= 12 ? `${s0}%` : ''}
+            {simplifiedRest >= 12 ? `市場全体 ${simplifiedRest}%` : ''}
           </div>
-        )}
-        {c1 && (
-          <div
-            className="h-full bg-rose-600 flex items-center justify-center transition-all duration-300 border-l border-[#1e1b18]"
-            style={{ width: `${s1}%` }}
-          >
-            {s1 >= 12 ? `${s1}%` : ''}
-          </div>
+        ) : (
+          <>
+            {c0 && (
+              <div
+                className="h-full bg-slate-600 flex items-center justify-center transition-all duration-300 border-l border-[#1e1b18]"
+                style={{ width: `${s0}%` }}
+              >
+                {s0 >= 12 ? `${s0}%` : ''}
+              </div>
+            )}
+            {c1 && (
+              <div
+                className="h-full bg-rose-600 flex items-center justify-center transition-all duration-300 border-l border-[#1e1b18]"
+                style={{ width: `${s1}%` }}
+              >
+                {s1 >= 12 ? `${s1}%` : ''}
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -93,19 +110,29 @@ export function MarketShareBar({
           <span>自社</span>
           <span className="font-num">{playerShare}%</span>
         </div>
-        {c0 && (
+        {isSimplified ? (
           <div className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 bg-slate-600 border border-[#1e1b18] shrink-0" />
-            <span>{c0.name}</span>
-            <span className="font-num">{s0}%</span>
+            <span className="w-2.5 h-2.5 bg-stone-500 border border-[#1e1b18] shrink-0" />
+            <span>市場全体</span>
+            <span className="font-num">{simplifiedRest}%</span>
           </div>
-        )}
-        {c1 && (
-          <div className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 bg-rose-600 border border-[#1e1b18] shrink-0" />
-            <span>{c1.name}</span>
-            <span className="font-num">{s1}%</span>
-          </div>
+        ) : (
+          <>
+            {c0 && (
+              <div className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 bg-slate-600 border border-[#1e1b18] shrink-0" />
+                <span>{c0.name}</span>
+                <span className="font-num">{s0}%</span>
+              </div>
+            )}
+            {c1 && (
+              <div className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 bg-rose-600 border border-[#1e1b18] shrink-0" />
+                <span>{c1.name}</span>
+                <span className="font-num">{s1}%</span>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -207,6 +234,8 @@ export function MenuModal({
   const [importText, setImportText] = useState('');
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
+  const primaryBiz = state.businesses.find((b) => b.isPrimary) ?? state.businesses[0];
+  const activeBiz = state.businesses.find((b) => b.id === state.activeBusinessId) ?? primaryBiz;
   const cfg = COMPANY_TYPES[state.companyType];
   const availA = getAvailableAxisA(state);
   const availB = getAvailableAxisB(state);
@@ -239,7 +268,7 @@ export function MenuModal({
   return (
     <ModalFrame
       title="メニュー・図鑑・競合・記録"
-      subtitle={`${state.companyName} · ${state.playthroughCount}周目`}
+      subtitle={`${state.companyName} · 操作中：${activeBiz.name}`}
       headerBg="#334155"
       onClose={onClose}
     >
@@ -339,54 +368,60 @@ export function MenuModal({
               {state.industryNews}
             </div>
 
-            {state.competitors.map((comp, idx) => (
-              <div key={comp.id} className="pixel-panel p-3 rounded-lg flex flex-col gap-2">
-                <div className="flex items-start gap-2.5">
-                  <div className="bg-stone-100 border-2 border-[#1e1b18] rounded p-0.5 shrink-0">
-                    <PixelAvatar appearance={comp.appearance} size={48} />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-[15px] font-extrabold truncate">{comp.name}</span>
-                      <span
-                        className={`text-[11px] font-extrabold px-1.5 py-0.5 text-white rounded shrink-0 ${
-                          idx === 0 ? 'bg-slate-600' : 'bg-rose-600'
-                        }`}
-                      >
-                        {comp.personalityLabel}
-                      </span>
-                    </div>
-                    <div className="text-[12px] font-bold text-stone-700 mt-0.5">
-                      代表：{comp.ceoName}
-                    </div>
-                    <div className="text-[12px] italic text-stone-600 mt-0.5">
-                      「{comp.catchphrase}」
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-1.5 text-center pt-1.5 border-t border-stone-200">
-                  <div className="bg-stone-50 border border-stone-200 rounded p-1.5">
-                    <div className="text-[11px] text-stone-600">市場シェア</div>
-                    <div className="font-num text-[14px] font-bold">{comp.marketShare}%</div>
-                  </div>
-                  <div className="bg-stone-50 border border-stone-200 rounded p-1.5">
-                    <div className="text-[11px] text-stone-600">企業評価額</div>
-                    <div className="font-num text-[14px] font-bold">{comp.valuation.toLocaleString()}万</div>
-                  </div>
-                  <div className="bg-stone-50 border border-stone-200 rounded p-1.5">
-                    <div className="text-[11px] text-stone-600">開発スピード</div>
-                    <div className="font-num text-[14px] font-bold">{comp.devSpeed}</div>
-                  </div>
-                </div>
-
-                {comp.recruitedExMembers && comp.recruitedExMembers.length > 0 && (
-                  <div className="text-[12px] font-bold text-red-700 bg-red-50 border border-red-300 rounded px-2 py-1">
-                    移籍した元自社メンバー：{comp.recruitedExMembers.join('、')}
-                  </div>
-                )}
+            {state.competitors.length === 0 ? (
+              <div className="p-3 bg-white border border-stone-300 rounded-lg text-[12px] text-stone-700 leading-relaxed">
+                <strong>{activeBiz.name}</strong>は「市場全体」に対する簡易シェアで成長を競っています（顔のあるライバル2社との直接対決は第1事業で進行中）。
               </div>
-            ))}
+            ) : (
+              state.competitors.map((comp, idx) => (
+                <div key={comp.id} className="pixel-panel p-3 rounded-lg flex flex-col gap-2">
+                  <div className="flex items-start gap-2.5">
+                    <div className="bg-stone-100 border-2 border-[#1e1b18] rounded p-0.5 shrink-0">
+                      <PixelAvatar appearance={comp.appearance} size={48} />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[15px] font-extrabold truncate">{comp.name}</span>
+                        <span
+                          className={`text-[11px] font-extrabold px-1.5 py-0.5 text-white rounded shrink-0 ${
+                            idx === 0 ? 'bg-slate-600' : 'bg-rose-600'
+                          }`}
+                        >
+                          {comp.personalityLabel}
+                        </span>
+                      </div>
+                      <div className="text-[12px] font-bold text-stone-700 mt-0.5">
+                        代表：{comp.ceoName}
+                      </div>
+                      <div className="text-[12px] italic text-stone-600 mt-0.5">
+                        「{comp.catchphrase}」
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5 text-center pt-1.5 border-t border-stone-200">
+                    <div className="bg-stone-50 border border-stone-200 rounded p-1.5">
+                      <div className="text-[11px] text-stone-600">市場シェア</div>
+                      <div className="font-num text-[14px] font-bold">{comp.marketShare}%</div>
+                    </div>
+                    <div className="bg-stone-50 border border-stone-200 rounded p-1.5">
+                      <div className="text-[11px] text-stone-600">企業評価額</div>
+                      <div className="font-num text-[14px] font-bold">{comp.valuation.toLocaleString()}万</div>
+                    </div>
+                    <div className="bg-stone-50 border border-stone-200 rounded p-1.5">
+                      <div className="text-[11px] text-stone-600">開発スピード</div>
+                      <div className="font-num text-[14px] font-bold">{comp.devSpeed}</div>
+                    </div>
+                  </div>
+
+                  {comp.recruitedExMembers && comp.recruitedExMembers.length > 0 && (
+                    <div className="text-[12px] font-bold text-red-700 bg-red-50 border border-red-300 rounded px-2 py-1">
+                      移籍した元自社メンバー：{comp.recruitedExMembers.join('、')}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         )}
 
@@ -464,7 +499,7 @@ export function MenuModal({
                 </span>
               </div>
               <div className="flex flex-col gap-1.5">
-                {ANNUAL_UNLOCKS[state.companyType].map((u) => {
+                {ANNUAL_UNLOCKS[primaryBiz.type].map((u) => {
                   const unlocked =
                     getGameYear(state.month) >= u.year || state.unlockedYears.includes(u.year);
                   return (

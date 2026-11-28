@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { COMPANY_TYPES, OFFICE_LEVELS } from '../../game/data/companyTypes';
 import { PERSONALITY_META } from '../../game/data/candidates';
-import { getMaxMembers } from '../../game/engine';
+import { getActiveBusiness, getBusinessFixedCost, getMaxMembers } from '../../game/engine';
 import { GameState } from '../../game/types';
 import { PixelAvatar } from '../PixelAvatar';
 import { ModalFrame } from './ModalFrame';
@@ -21,22 +21,23 @@ export function TeamModal({
   onRestMember,
   onDismissMember,
 }: TeamModalProps) {
+  const activeBiz = getActiveBusiness(state);
   const cfg = COMPANY_TYPES[state.companyType];
-  const maxMembers = getMaxMembers(state);
+  const maxMembers = getMaxMembers(state, activeBiz);
   const officeInfo = OFFICE_LEVELS.find((o) => o.level === state.officeLevel) ?? OFFICE_LEVELS[0];
-  const totalSalary = state.members.reduce((sum, m) => sum + (m.isFounder ? 0 : m.salary), 0);
+  const bizCost = getBusinessFixedCost(activeBiz, state);
   const [confirmDismissId, setConfirmDismissId] = useState<string | null>(null);
 
   return (
     <ModalFrame
-      title="メンバー管理"
-      subtitle={`${officeInfo.name}（${state.members.length}/${maxMembers}名） · 人件費 ${totalSalary}万円/月`}
+      title={`${activeBiz.name} · メンバー`}
+      subtitle={`${officeInfo.name}（${state.members.length}/${maxMembers}名） · 人件費 ${bizCost.laborCost}万/月（給与${bizCost.baseSalaries}＋社保15% ${bizCost.socialInsurance}）`}
       headerBg="#2563eb"
       onClose={onClose}
     >
       <div className="flex flex-col gap-3">
         <p className="text-[12px] text-stone-700 leading-relaxed">
-          忠誠度が<strong>30以下</strong>になると競合他社へ引き抜かれる危険があります！昇給（ランウェイ減）や特別休暇（今月離脱）でケアしましょう。
+          忠誠度が<strong>30以下</strong>になると競合へ引き抜かれる危険があります！また毎月の人件費には給与に加えて<strong>社会保険料等（+15%）</strong>がかかります。
         </p>
 
         {state.members.map((m) => {
@@ -174,37 +175,43 @@ export function TeamModal({
                     )}
                   </div>
 
-                  <div className="flex justify-end">
-                    {confirmDismissId === m.id ? (
-                      <div className="flex items-center gap-1.5">
+                  {(!activeBiz.isPrimary && state.members.length <= 1) ? (
+                    <div className="text-right text-[11px] text-stone-500">
+                      ※新規事業は最低1名の在籍が必要です
+                    </div>
+                  ) : (
+                    <div className="flex justify-end">
+                      {confirmDismissId === m.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDismissMember(m.id);
+                              setConfirmDismissId(null);
+                            }}
+                            className="pixel-btn min-h-[34px] px-2.5 bg-red-600 text-white rounded text-[12px] font-bold"
+                          >
+                            本当に退社
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDismissId(null)}
+                            className="min-h-[34px] px-2 text-[12px] font-bold text-stone-600"
+                          >
+                            キャンセル
+                          </button>
+                        </div>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            onDismissMember(m.id);
-                            setConfirmDismissId(null);
-                          }}
-                          className="pixel-btn min-h-[34px] px-2.5 bg-red-600 text-white rounded text-[12px] font-bold"
+                          onClick={() => setConfirmDismissId(m.id)}
+                          className="min-h-[30px] px-2 text-[12px] font-bold text-stone-500 hover:text-red-700"
                         >
-                          本当に退社
+                          退社相談
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDismissId(null)}
-                          className="min-h-[34px] px-2 text-[12px] font-bold text-stone-600"
-                        >
-                          キャンセル
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDismissId(m.id)}
-                        className="min-h-[30px] px-2 text-[12px] font-bold text-stone-500 hover:text-red-700"
-                      >
-                        退社相談
-                      </button>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

@@ -1,16 +1,23 @@
 import {
   AD_PLANS,
   ANNUAL_UNLOCKS,
+  BUSINESS_LAUNCH_COSTS,
+  BUSINESS_UNIT_NAMES,
+  BUSINESS_UNLOCK_YEARS,
   COMPANY_TYPES,
   DEV_PHASE_DURATION_SEC,
   FAME_UNLOCKS,
   FAST_DEV_PHASE_DURATION_SEC,
   IPO_REVIEW_MONTH,
   MA_UNLOCK_YEAR,
+  MAX_BUSINESSES,
   OFFICE_LEVELS,
+  RECEIVABLE_RATIOS,
+  SOCIAL_INSURANCE_RATE,
   STAGE_YEAR_GATES,
   evaluateSynergy,
   generateAutoProductName,
+  generateNeutralCompanyName,
   getComboKey,
   getSynergyMultiplier,
 } from './data/companyTypes';
@@ -26,8 +33,11 @@ import { USER_REVIEWS } from './data/texts';
 import {
   ActiveModal,
   ActiveProject,
+  ActiveView,
   AnnualUnlockNotice,
   AwardResult,
+  BusinessPLRecord,
+  BusinessUnit,
   CompanyTypeId,
   EventChoice,
   EventEffectBundle,
@@ -45,7 +55,7 @@ import {
   StockLotLevel,
 } from './types';
 
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 export const SAVE_STORAGE_KEY = 'startup_ichidaiki_save_v1';
 export const NGPLUS_STORAGE_KEY = 'startup_ichidaiki_ngplus_v1';
 
@@ -108,33 +118,300 @@ export function getInitialLoyaltyForPersonality(personality: PersonalityId, isFo
   }
 }
 
-/**
- * Safely migrates v1 saves (missing phase, loyalty, competitors, market share, burnRate, etc.)
- * into a fully populated v2 GameState without breaking existing progress.
- */
-export function migrateGameState(raw: Partial<GameState>): GameState {
-  const companyType: CompanyTypeId =
-    raw.companyType && COMPANY_TYPES[raw.companyType] ? raw.companyType : 'saas';
-  const cfg = COMPANY_TYPES[companyType];
+// ============================================================
+// Multi-Business Unit Helpers (事業制・第1段階)
+// ============================================================
 
-  const competitors =
-    Array.isArray(raw.competitors) && raw.competitors.length === 2
-      ? raw.competitors.map((c) => ({
-          ...c,
-          recruitedExMembers: c.recruitedExMembers ?? [],
-        }))
-      : createInitialCompetitors(companyType);
+export function getActiveBusiness(state: GameState): BusinessUnit {
+  return state.businesses.find((b) => b.id === state.activeBusinessId) ?? state.businesses[0];
+}
 
-  const playerMarketShare =
-    typeof raw.playerMarketShare === 'number' && !Number.isNaN(raw.playerMarketShare)
-      ? clamp(Math.round(raw.playerMarketShare), 1, 88)
-      : 10;
+export function getTotalAccountsReceivable(state: GameState): number {
+  return state.businesses.reduce((sum, b) => sum + Math.max(0, Math.round(b.accountsReceivable ?? 0)), 0);
+}
 
-  const normalized = normalizeMarketShares(playerMarketShare, competitors);
+export function getTotalMemberCount(state: GameState): number {
+  return state.businesses.reduce((sum, b) => sum + b.members.length, 0);
+}
 
-  const members: Member[] = Array.isArray(raw.members)
-    ? raw.members.map((m) => ({
+export function hasAnyQueuedProject(state: GameState): boolean {
+  return state.businesses.some((b) => b.activeProjects.length > 0);
+}
+
+export function getMaxBusinessCount(state: GameState): number {
+  const year = getGameYear(state.month);
+  let unlocked = 1;
+  for (let i = 1; i < BUSINESS_UNLOCK_YEARS.length; i++) {
+    if (year >= BUSINESS_UNLOCK_YEARS[i]) unlocked = i + 1;
+  }
+  return Math.min(MAX_BUSINESSES, Math.max(unlocked, state.businesses.length));
+}
+
+export function getNextBusinessUnlockYear(state: GameState): number | null {
+  if (state.businesses.length >= MAX_BUSINESSES) return null;
+  return BUSINESS_UNLOCK_YEARS[state.businesses.length] ?? null;
+}
+
+export function getNextBusinessLaunchCost(state: GameState): number {
+  return BUSINESS_LAUNCH_COSTS[state.businesses.length] ?? 3000;
+}
+
+export function getUnopenedBusinessTypes(state: GameState): CompanyTypeId[] {
+  const opened = new Set(state.businesses.map((b) => b.type));
+  return (['saas', 'food', 'media', 'ec'] as CompanyTypeId[]).filter((t) => !opened.has(t));
+}
+
+export function canLaunchNewBusiness(state: GameState): boolean {
+  if (state.phase !== 'decision') return false;
+  if (state.businesses.length >= getMaxBusinessCount(state)) return false;
+  if (getUnopenedBusinessTypes(state).length === 0) return false;
+  return state.cash >= getNextBusinessLaunchCost(state);
+}
+
+export function syncActiveBusinessMirrors(state: GameState): GameState {
+  const active = getActiveBusiness(state);
+  if (!active) return state;
+
+  const totalCustomers = state.businesses.reduce((sum, b) => sum + b.customers, 0);
+  // Weighted average reputation across businesses (brand reputation)
+  const totalWeight = state.businesses.reduce((sum, b) => sum + Math.max(100, b.customers), 0);
+  const weightedRep =
+    totalWeight > 0
+      ? state.businesses.reduce((sum, b) => sum + b.reputation * Math.max(100, b.customers), 0) / totalWeight
+      : active.reputation;
+  const companyRep = Math.round(clamp(weightedRep, 1.0, 5.0) * 10) / 10;
+
+  return {
+    ...state,
+    activeBusinessId: active.id,
+    companyType: active.type,
+    customers: totalCustomers,
+    reputation: companyRep,
+    retentionRate: active.retentionRate,
+    officeLevel: active.officeLevel,
+    overseasUnlocked: active.overseasUnlocked,
+    members: active.members,
+    activeProjects: active.activeProjects,
+    products: active.products,
+    discoveredCombos: active.discoveredCombos,
+    adPlanId: active.adPlanId,
+    currentTrendAxisA: active.currentTrendAxisA,
+    nextTrendAxisA: active.nextTrendAxisA,
+    trendMonthsLeft: active.trendMonthsLeft,
+    competitors: active.competitors,
+    playerMarketShare: active.marketShare,
+    industryNews: active.industryNews,
+    pendingCompetitorEffect: active.pendingCompetitorEffect,
+  };
+}
+
+function updateBusinessById(
+  state: GameState,
+  businessId: string,
+  updater: (biz: BusinessUnit) => BusinessUnit,
+): GameState {
+  const nextBusinesses = state.businesses.map((b) => (b.id === businessId ? updater(b) : b));
+  return syncActiveBusinessMirrors({
+    ...state,
+    businesses: nextBusinesses,
+  });
+}
+
+function updateActiveBusiness(state: GameState, updater: (biz: BusinessUnit) => BusinessUnit): GameState {
+  const active = getActiveBusiness(state);
+  return updateBusinessById(state, active.id, updater);
+}
+
+export function selectBusiness(state: GameState, businessId: string): GameState {
+  if (!state.businesses.some((b) => b.id === businessId)) return state;
+  return syncActiveBusinessMirrors({
+    ...state,
+    activeBusinessId: businessId,
+    activeView: 'office',
+  });
+}
+
+export function setActiveView(state: GameState, view: ActiveView): GameState {
+  return {
+    ...state,
+    activeView: view,
+  };
+}
+
+export function dismissMigrationNotice(state: GameState): GameState {
+  return {
+    ...state,
+    migrationNotice: null,
+  };
+}
+
+export function setActiveBusinessAdPlan(state: GameState, adPlanId: string): GameState {
+  if (!isAdPlanUnlocked(state, adPlanId)) return state;
+  return updateActiveBusiness(state, (biz) => ({ ...biz, adPlanId }));
+}
+
+function createStarterMemberForNewBusiness(type: CompanyTypeId, index: number): Member {
+  const cfg = COMPANY_TYPES[type];
+  const starters: Record<CompanyTypeId, { name: string; bio: string; hair: string; shirt: string }> = {
+    saas: {
+      name: '青木 颯',
+      bio: '新規SaaS事業の立ち上げ初期メンバー。素早いプロトタイプ開発が得意。',
+      hair: '#1e293b',
+      shirt: '#2563eb',
+    },
+    food: {
+      name: '赤坂 陽菜',
+      bio: '新規フード事業の立ち上げ料理人。味とオペレーションの基礎を支える。',
+      hair: '#451a03',
+      shirt: '#ea580c',
+    },
+    media: {
+      name: '紫藤 凛',
+      bio: '新規メディア事業の立ち上げ編集者。企画と発信で最初のファンを作る。',
+      hair: '#3b0764',
+      shirt: '#9333ea',
+    },
+    ec: {
+      name: '翠川 匠',
+      bio: '新規EC事業の立ち上げ企画担当。商品設計から仕入れまで幅広くこなす。',
+      hair: '#064e3b',
+      shirt: '#059669',
+    },
+  };
+  const s = starters[type];
+  return {
+    id: `starter_${type}_${index}`,
+    name: s.name,
+    role: 'maker',
+    skill: 36,
+    speed: 38,
+    level: 1,
+    exp: 0,
+    fatigue: 0,
+    loyalty: 85,
+    monthsWithoutRest: 0,
+    monthsWithoutRaise: 0,
+    salary: 26,
+    hiringFee: 0,
+    personality: 'steady',
+    bio: s.bio,
+    appearance: {
+      skin: '#f5cfa0',
+      hair: s.hair,
+      hairStyle: index % 5,
+      shirt: cfg.accentColor,
+      accent: s.shirt,
+      hat: false,
+    },
+    restingMonths: 0,
+    isFounder: false,
+  };
+}
+
+export function launchNewBusiness(state: GameState, type: CompanyTypeId): GameState {
+  if (state.phase !== 'decision') return state;
+  if (state.businesses.length >= getMaxBusinessCount(state)) return state;
+  if (state.businesses.some((b) => b.type === type)) return state;
+
+  const cost = getNextBusinessLaunchCost(state);
+  if (state.cash < cost) return state;
+
+  const cfg = COMPANY_TYPES[type];
+  const initialAxisA = cfg.axisA.filter((a) => a.unlockTier === 0);
+  const idx = state.businesses.length + 1;
+  const bizId = `biz_${idx}_${type}`;
+  const starterMember = createStarterMemberForNewBusiness(type, idx);
+
+  const newBiz: BusinessUnit = {
+    id: bizId,
+    type,
+    name: BUSINESS_UNIT_NAMES[type],
+    isPrimary: false,
+    openedMonth: state.month,
+    customers: 0,
+    reputation: 3.0,
+    retentionRate: type === 'saas' ? 78 : 54,
+    officeLevel: 1,
+    overseasUnlocked: state.overseasUnlocked,
+    members: [starterMember],
+    activeProjects: [],
+    products: [],
+    discoveredCombos: {},
+    adPlanId: 'none',
+    currentTrendAxisA: initialAxisA[0].id,
+    nextTrendAxisA: initialAxisA[2]?.id ?? initialAxisA[1].id,
+    trendMonthsLeft: 2,
+    competitors: [], // 2〜4事業目は「市場全体」に対する簡易シェア
+    marketShare: 6,
+    industryNews: `【新規参入】${state.companyName}が「${BUSINESS_UNIT_NAMES[type]}」を立ち上げ！市場シェア6%から挑戦開始`,
+    pendingCompetitorEffect: null,
+    accountsReceivable: 0,
+    lastMonthRevenue: 0,
+    lastMonthProfit: 0,
+    lastMonthCashFlow: 0,
+  };
+
+  let nextState: GameState = syncActiveBusinessMirrors({
+    ...state,
+    cash: state.cash - cost,
+    businesses: [...state.businesses, newBiz],
+    activeBusinessId: bizId,
+    activeView: 'office',
+    fame: state.fame + 20,
+    recentLog: [
+      `【新規事業開始】「${newBiz.name}」を立ち上げました！（初期投資-${cost.toLocaleString()}万円・初期メンバー${starterMember.name}が合流）`,
+      ...state.recentLog.slice(0, 15),
+    ],
+  });
+
+  nextState = applyFameUnlocks(nextState);
+  nextState = evaluateStageAndAchievements(nextState);
+  return nextState;
+}
+
+function sanitizeBusinessUnit(rawBiz: Partial<BusinessUnit>, idx: number, year: number): BusinessUnit {
+  const type: CompanyTypeId =
+    rawBiz.type && COMPANY_TYPES[rawBiz.type] ? rawBiz.type : 'saas';
+  const cfg = COMPANY_TYPES[type];
+  const isPrimary = rawBiz.isPrimary !== undefined ? Boolean(rawBiz.isPrimary) : idx === 0;
+
+  let competitors: BusinessUnit['competitors'] = Array.isArray(rawBiz.competitors)
+    ? rawBiz.competitors.map((c) => ({
+        ...c,
+        recruitedExMembers: c.recruitedExMembers ?? [],
+      }))
+    : [];
+
+  let marketShare =
+    typeof rawBiz.marketShare === 'number' && !Number.isNaN(rawBiz.marketShare)
+      ? clamp(Math.round(rawBiz.marketShare), 1, 88)
+      : isPrimary
+        ? 10
+        : 6;
+
+  if (isPrimary) {
+    if (competitors.length !== 2) {
+      competitors = createInitialCompetitors(type);
+    }
+    const norm = normalizeMarketShares(marketShare, competitors);
+    competitors = norm.competitors;
+    marketShare = norm.playerShare;
+  }
+
+  const members: Member[] = Array.isArray(rawBiz.members)
+    ? rawBiz.members.map((m, mIdx) => ({
         ...m,
+        appearance: m.appearance && m.appearance.skin
+          ? m.appearance
+          : {
+              skin: '#f6d0b1',
+              hair: m.isFounder ? '#1f2937' : '#3b281c',
+              hairStyle: ((mIdx % 4) as 0 | 1 | 2 | 3),
+              shirt: m.isFounder ? cfg.accentColor : '#334155',
+              accent: '#f59e0b',
+              glasses: mIdx % 3 === 1,
+              hat: false,
+            },
         loyalty:
           typeof m.loyalty === 'number'
             ? clamp(m.loyalty, 0, 100)
@@ -144,14 +421,128 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
       }))
     : [];
 
-  const activeProjects: ActiveProject[] = Array.isArray(raw.activeProjects)
-    ? raw.activeProjects
-    : [];
+  return {
+    id: rawBiz.id || `biz_${idx + 1}_${type}`,
+    type,
+    name: rawBiz.name || BUSINESS_UNIT_NAMES[type],
+    isPrimary,
+    openedMonth: typeof rawBiz.openedMonth === 'number' ? rawBiz.openedMonth : 1,
+    customers: typeof rawBiz.customers === 'number' ? Math.max(0, rawBiz.customers) : 0,
+    reputation: typeof rawBiz.reputation === 'number' ? clamp(rawBiz.reputation, 1.0, 5.0) : 3.0,
+    retentionRate:
+      typeof rawBiz.retentionRate === 'number'
+        ? rawBiz.retentionRate
+        : type === 'saas'
+          ? 78
+          : 54,
+    officeLevel: rawBiz.officeLevel === 2 || rawBiz.officeLevel === 3 ? rawBiz.officeLevel : 1,
+    overseasUnlocked: Boolean(rawBiz.overseasUnlocked || year >= 6),
+    members,
+    activeProjects: Array.isArray(rawBiz.activeProjects) ? rawBiz.activeProjects : [],
+    products: Array.isArray(rawBiz.products) ? rawBiz.products : [],
+    discoveredCombos: rawBiz.discoveredCombos ?? {},
+    adPlanId: rawBiz.adPlanId ?? 'none',
+    currentTrendAxisA: cfg.axisA.some((a) => a.id === rawBiz.currentTrendAxisA)
+      ? (rawBiz.currentTrendAxisA as string)
+      : cfg.axisA[0].id,
+    nextTrendAxisA: cfg.axisA.some((a) => a.id === rawBiz.nextTrendAxisA)
+      ? (rawBiz.nextTrendAxisA as string)
+      : cfg.axisA[2].id,
+    trendMonthsLeft: typeof rawBiz.trendMonthsLeft === 'number' ? rawBiz.trendMonthsLeft : 2,
+    competitors,
+    marketShare,
+    industryNews:
+      typeof rawBiz.industryNews === 'string' && rawBiz.industryNews.length > 0
+        ? rawBiz.industryNews
+        : isPrimary
+          ? getInitialNewsHeadline(type, competitors)
+          : `${BUSINESS_UNIT_NAMES[type]}が市場シェア拡大へ挑戦中！`,
+    pendingCompetitorEffect: rawBiz.pendingCompetitorEffect ?? null,
+    accountsReceivable:
+      typeof rawBiz.accountsReceivable === 'number' && !Number.isNaN(rawBiz.accountsReceivable)
+        ? Math.max(0, Math.round(rawBiz.accountsReceivable))
+        : 0,
+    lastMonthRevenue: typeof rawBiz.lastMonthRevenue === 'number' ? rawBiz.lastMonthRevenue : 0,
+    lastMonthProfit: typeof rawBiz.lastMonthProfit === 'number' ? rawBiz.lastMonthProfit : 0,
+    lastMonthCashFlow: typeof rawBiz.lastMonthCashFlow === 'number' ? rawBiz.lastMonthCashFlow : 0,
+  };
+}
 
+/**
+ * Safely migrates v1/v2/v3 company-type saves AND v4 business-unit saves
+ * without breaking existing progress or ever demoting stage/year.
+ */
+export function migrateGameState(raw: Partial<GameState>): GameState {
+  const month = typeof raw.month === 'number' && raw.month >= 1 ? raw.month : 1;
+  const year = getGameYear(month);
+  const companyType: CompanyTypeId =
+    raw.companyType && COMPANY_TYPES[raw.companyType] ? raw.companyType : 'saas';
+  const cfg = COMPANY_TYPES[companyType];
+
+  const isLegacySave = !Array.isArray(raw.businesses) || raw.businesses.length === 0;
+
+  let businesses: BusinessUnit[];
+  let migrationNotice: string | null = raw.migrationNotice ?? null;
+
+  if (isLegacySave) {
+    const legacyBiz = sanitizeBusinessUnit(
+      {
+        id: 'biz_1',
+        type: companyType,
+        name: BUSINESS_UNIT_NAMES[companyType],
+        isPrimary: true,
+        openedMonth: 1,
+        customers: raw.customers,
+        reputation: raw.reputation,
+        retentionRate: raw.retentionRate,
+        officeLevel: raw.officeLevel,
+        overseasUnlocked: raw.overseasUnlocked,
+        members: raw.members,
+        activeProjects: raw.activeProjects,
+        products: raw.products,
+        discoveredCombos: raw.discoveredCombos,
+        adPlanId: raw.adPlanId,
+        currentTrendAxisA: raw.currentTrendAxisA,
+        nextTrendAxisA: raw.nextTrendAxisA,
+        trendMonthsLeft: raw.trendMonthsLeft,
+        competitors: raw.competitors,
+        marketShare: raw.playerMarketShare,
+        industryNews: raw.industryNews,
+        pendingCompetitorEffect: raw.pendingCompetitorEffect,
+        accountsReceivable: 0,
+        lastMonthRevenue:
+          Array.isArray(raw.history) && raw.history.length > 0
+            ? raw.history[raw.history.length - 1].revenue
+            : 0,
+        lastMonthProfit:
+          Array.isArray(raw.history) && raw.history.length > 0
+            ? raw.history[raw.history.length - 1].netProfit
+            : 0,
+        lastMonthCashFlow:
+          Array.isArray(raw.history) && raw.history.length > 0
+            ? raw.history[raw.history.length - 1].netProfit
+            : 0,
+      },
+      0,
+      year,
+    );
+    businesses = [legacyBiz];
+    migrationNotice =
+      '事業制へアップデート済：既存データは「第1事業」に引き継ぎました。';
+  } else {
+    businesses = raw.businesses!.map((b, i) => sanitizeBusinessUnit(b, i, year));
+  }
+
+  const activeBusinessId =
+    raw.activeBusinessId && businesses.some((b) => b.id === raw.activeBusinessId)
+      ? raw.activeBusinessId
+      : businesses[0].id;
+
+  const anyActiveProj = businesses.some((b) => b.activeProjects.length > 0);
   const phase =
     raw.phase === 'decision' || raw.phase === 'developing'
       ? raw.phase
-      : activeProjects.length > 0
+      : anyActiveProj
         ? 'developing'
         : 'decision';
 
@@ -159,12 +550,10 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     ? raw.history.map((h) => ({
         ...h,
         burnRate:
-          typeof h.burnRate === 'number' ? h.burnRate : Math.max(0, -(h.netProfit ?? 0)),
+          typeof h.burnRate === 'number' ? h.burnRate : Math.max(0, -(h.cashChange ?? h.netProfit ?? 0)),
       }))
     : [];
 
-  const month = typeof raw.month === 'number' && raw.month >= 1 ? raw.month : 1;
-  const year = getGameYear(month);
   const fastModeUnlocked = Boolean(raw.fastModeUnlocked || raw.hasCleared);
   const fastModeEnabled = Boolean(raw.fastModeEnabled && fastModeUnlocked);
   const maxDevSec = fastModeUnlocked && fastModeEnabled ? FAST_DEV_PHASE_DURATION_SEC : DEV_PHASE_DURATION_SEC;
@@ -174,7 +563,6 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
       ? clamp(raw.monthElapsedSec, 0, maxDevSec)
       : 0;
 
-  // Fill already-passed annual unlock years cleanly without spamming past unlock modals
   const defaultUnlockedYears: number[] = [];
   for (let y = 2; y <= Math.min(9, year); y++) {
     defaultUnlockedYears.push(y);
@@ -183,9 +571,15 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     ? Array.from(new Set([...raw.unlockedYears, ...defaultUnlockedYears])).sort((a, b) => a - b)
     : defaultUnlockedYears;
 
+  const activeBiz = businesses.find((b) => b.id === activeBusinessId) ?? businesses[0];
+
   const migrated: GameState = {
     version: SAVE_VERSION,
-    companyType,
+    businesses,
+    activeBusinessId: activeBiz.id,
+    activeView: raw.activeView === 'portfolio' ? 'portfolio' : 'office',
+    migrationNotice,
+    companyType: activeBiz.type,
     companyName: raw.companyName || cfg.defaultCompanyNames[0],
     founderName: raw.founderName || '創業者',
     month,
@@ -196,41 +590,29 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     bugRisk: typeof raw.bugRisk === 'number' ? clamp(raw.bugRisk, 0.03, 0.65) : 0.22,
     speed: raw.speed === 2 || raw.speed === 4 ? raw.speed : 1,
     cash: typeof raw.cash === 'number' ? raw.cash : cfg.startingCash,
-    customers: typeof raw.customers === 'number' ? raw.customers : 0,
-    reputation: typeof raw.reputation === 'number' ? clamp(raw.reputation, 1.0, 5.0) : 3.0,
+    customers: businesses.reduce((s, b) => s + b.customers, 0),
+    reputation: activeBiz.reputation,
     fame: typeof raw.fame === 'number' ? raw.fame : 0,
-    retentionRate:
-      typeof raw.retentionRate === 'number'
-        ? raw.retentionRate
-        : companyType === 'saas'
-          ? 78
-          : 54,
+    retentionRate: activeBiz.retentionRate,
     // Existing save stage is preserved strictly as-is (never demoted!)
     stage: raw.stage ?? 'seed',
-    officeLevel: raw.officeLevel === 2 || raw.officeLevel === 3 ? raw.officeLevel : 1,
+    officeLevel: activeBiz.officeLevel,
     overseasUnlocked: Boolean(raw.overseasUnlocked || year >= 6),
-    members,
+    members: activeBiz.members,
     recruitedIds: Array.isArray(raw.recruitedIds) ? raw.recruitedIds : [],
-    activeProjects,
-    products: Array.isArray(raw.products) ? raw.products : [],
-    discoveredCombos: raw.discoveredCombos ?? {},
+    activeProjects: activeBiz.activeProjects,
+    products: activeBiz.products,
+    discoveredCombos: activeBiz.discoveredCombos,
     history,
-    adPlanId: raw.adPlanId ?? 'none',
-    currentTrendAxisA: cfg.axisA.some((a) => a.id === raw.currentTrendAxisA)
-      ? (raw.currentTrendAxisA as string)
-      : cfg.axisA[0].id,
-    nextTrendAxisA: cfg.axisA.some((a) => a.id === raw.nextTrendAxisA)
-      ? (raw.nextTrendAxisA as string)
-      : cfg.axisA[2].id,
-    trendMonthsLeft: typeof raw.trendMonthsLeft === 'number' ? raw.trendMonthsLeft : 2,
+    adPlanId: activeBiz.adPlanId,
+    currentTrendAxisA: activeBiz.currentTrendAxisA,
+    nextTrendAxisA: activeBiz.nextTrendAxisA,
+    trendMonthsLeft: activeBiz.trendMonthsLeft,
     environment: raw.environment ?? { ...MACRO_ENVIRONMENTS[0], monthsRemaining: 2 },
-    competitors: normalized.competitors,
-    playerMarketShare: normalized.playerShare,
-    industryNews:
-      typeof raw.industryNews === 'string' && raw.industryNews.length > 0
-        ? raw.industryNews
-        : getInitialNewsHeadline(companyType, normalized.competitors),
-    pendingCompetitorEffect: raw.pendingCompetitorEffect ?? null,
+    competitors: activeBiz.competitors,
+    playerMarketShare: activeBiz.marketShare,
+    industryNews: activeBiz.industryNews,
+    pendingCompetitorEffect: activeBiz.pendingCompetitorEffect,
     fundingRound: typeof raw.fundingRound === 'number' ? raw.fundingRound : 0,
     valuationPenalty: typeof raw.valuationPenalty === 'number' ? raw.valuationPenalty : 1.0,
     activeMilestone: raw.activeMilestone ?? null,
@@ -264,29 +646,30 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     recentLog: Array.isArray(raw.recentLog) ? raw.recentLog : [],
   };
 
-  return migrated;
+  return syncActiveBusinessMirrors(migrated);
 }
 
 export function createInitialGameState(
-  companyType: CompanyTypeId,
+  firstBusinessType: CompanyTypeId,
   companyName: string,
   founderName: string,
   carryOver?: NewGamePlusCarryOver | null,
   skipTutorial = false,
 ): GameState {
-  const cfg = COMPANY_TYPES[companyType];
+  const cfg = COMPANY_TYPES[firstBusinessType];
   const initialAxisA = cfg.axisA.filter((a) => a.unlockTier === 0);
   const currentTrend = initialAxisA[0].id;
   const nextTrend = initialAxisA[2].id;
 
   const bonusCash = carryOver?.bonusCash ?? 0;
   const bonusFame = carryOver?.bonusFame ?? 0;
-  const inheritedCombos = carryOver?.discoveredCombosByType?.[companyType] ?? {};
+  const inheritedCombos = carryOver?.discoveredCombosByType?.[firstBusinessType] ?? {};
   const inheritedAchievements = carryOver?.unlockedAchievements ?? [];
   const playthroughCount = (carryOver?.playthroughCount ?? 0) + 1;
 
-  const competitors = createInitialCompetitors(companyType);
-  const initialNews = getInitialNewsHeadline(companyType, competitors);
+  const competitors = createInitialCompetitors(firstBusinessType);
+  const initialNews = getInitialNewsHeadline(firstBusinessType, competitors);
+  const finalCompanyName = companyName.trim() || generateNeutralCompanyName(0);
 
   const founder: Member = {
     id: 'founder',
@@ -316,10 +699,43 @@ export function createInitialGameState(
     isFounder: true,
   };
 
+  const primaryBusiness: BusinessUnit = {
+    id: 'biz_1',
+    type: firstBusinessType,
+    name: BUSINESS_UNIT_NAMES[firstBusinessType],
+    isPrimary: true,
+    openedMonth: 1,
+    customers: 0,
+    reputation: 3.0,
+    retentionRate: firstBusinessType === 'saas' ? 78 : 54,
+    officeLevel: 1,
+    overseasUnlocked: false,
+    members: [founder],
+    activeProjects: [],
+    products: [],
+    discoveredCombos: { ...inheritedCombos },
+    adPlanId: 'none',
+    currentTrendAxisA: currentTrend,
+    nextTrendAxisA: nextTrend,
+    trendMonthsLeft: 2,
+    competitors,
+    marketShare: 10,
+    industryNews: initialNews,
+    pendingCompetitorEffect: null,
+    accountsReceivable: 0,
+    lastMonthRevenue: 0,
+    lastMonthProfit: 0,
+    lastMonthCashFlow: 0,
+  };
+
   const state: GameState = {
     version: SAVE_VERSION,
-    companyType,
-    companyName: companyName.trim() || cfg.defaultCompanyNames[0],
+    businesses: [primaryBusiness],
+    activeBusinessId: primaryBusiness.id,
+    activeView: 'office',
+    migrationNotice: null,
+    companyType: firstBusinessType,
+    companyName: finalCompanyName,
     founderName: founder.name,
     month: 1,
     phase: 'decision',
@@ -331,15 +747,15 @@ export function createInitialGameState(
     customers: 0,
     reputation: 3.0,
     fame: bonusFame,
-    retentionRate: companyType === 'saas' ? 78 : 54,
+    retentionRate: primaryBusiness.retentionRate,
     stage: 'seed',
     officeLevel: 1,
     overseasUnlocked: false,
-    members: [founder],
+    members: primaryBusiness.members,
     recruitedIds: [],
     activeProjects: [],
     products: [],
-    discoveredCombos: { ...inheritedCombos },
+    discoveredCombos: primaryBusiness.discoveredCombos,
     history: [],
     adPlanId: 'none',
     currentTrendAxisA: currentTrend,
@@ -380,20 +796,23 @@ export function createInitialGameState(
     totalRevenueAccum: 0,
     consecutiveProfitMonths: 0,
     recentLog: [
-      `${companyName.trim() || cfg.defaultCompanyNames[0]}を起業！10年目12月末のIPO審査を目指して経営を始めましょう。`,
+      `${finalCompanyName}を起業！第1事業「${primaryBusiness.name}」から10年目12月末のIPO審査を目指しましょう。`,
     ],
   };
 
-  return applyFameUnlocks(state);
+  return applyFameUnlocks(syncActiveBusinessMirrors(state));
 }
 
-export function getMaxMembers(state: GameState): number {
-  const lvl = OFFICE_LEVELS.find((o) => o.level === state.officeLevel) ?? OFFICE_LEVELS[0];
+export function getMaxMembers(state: GameState, biz?: BusinessUnit): number {
+  const target = biz ?? getActiveBusiness(state);
+  const lvl = OFFICE_LEVELS.find((o) => o.level === target.officeLevel) ?? OFFICE_LEVELS[0];
   return lvl.maxMembers;
 }
 
 export function getMaxProjectSlots(state: GameState): number {
-  return getGameYear(state.month) >= 5 || state.stage === 'expansion' || state.stage === 'exit' ? 2 : 1;
+  // 5年目の旧「第2スロット」は第2事業開放に統合。各事業1枠（旧セーブで2件進行中の場合のみ2維持）
+  const active = getActiveBusiness(state);
+  return active.activeProjects.length >= 2 ? 2 : 1;
 }
 
 export function getUnlockedAxisTier(state: GameState): 0 | 1 | 2 {
@@ -403,43 +822,104 @@ export function getUnlockedAxisTier(state: GameState): 0 | 1 | 2 {
   return 0;
 }
 
-export function getAvailableAxisA(state: GameState) {
+export function getAvailableAxisA(state: GameState, bizType?: CompanyTypeId) {
   const tier = getUnlockedAxisTier(state);
-  return COMPANY_TYPES[state.companyType].axisA.filter((a) => a.unlockTier <= tier);
+  const type = bizType ?? getActiveBusiness(state).type;
+  return COMPANY_TYPES[type].axisA.filter((a) => a.unlockTier <= tier);
 }
 
-export function getAvailableAxisB(state: GameState) {
+export function getAvailableAxisB(state: GameState, bizType?: CompanyTypeId) {
   const tier = getUnlockedAxisTier(state);
-  return COMPANY_TYPES[state.companyType].axisB.filter((b) => b.unlockTier <= tier);
+  const type = bizType ?? getActiveBusiness(state).type;
+  return COMPANY_TYPES[type].axisB.filter((b) => b.unlockTier <= tier);
 }
 
-export function getMonthlyFixedCost(state: GameState): {
-  salaries: number;
+// ============================================================
+// Accounting, Simple P&L, Social Insurance (+15%), Cash Runway
+// ============================================================
+
+export function getBusinessFixedCost(
+  biz: BusinessUnit,
+  state: Pick<GameState, 'stage' | 'environment'>,
+): {
+  baseSalaries: number;
+  socialInsurance: number;
+  laborCost: number;
   rent: number;
   adCost: number;
   total: number;
 } {
-  const cfg = COMPANY_TYPES[state.companyType];
-  const office = OFFICE_LEVELS.find((o) => o.level === state.officeLevel) ?? OFFICE_LEVELS[0];
-  const ad = AD_PLANS.find((a) => a.id === state.adPlanId) ?? AD_PLANS[0];
-  const salaries = state.members.reduce((sum, m) => sum + (m.isFounder ? 0 : m.salary), 0);
-  // Mid/late-game operational scale cost keeps burn-rate tension alive across 10 years while Year 1 stays safe
-  const scaleOverhead =
-    state.stage === 'exit' ? 190 : state.stage === 'expansion' ? 115 : state.stage === 'growth' ? 40 : 0;
+  const cfg = COMPANY_TYPES[biz.type];
+  const office = OFFICE_LEVELS.find((o) => o.level === biz.officeLevel) ?? OFFICE_LEVELS[0];
+  const ad = AD_PLANS.find((a) => a.id === biz.adPlanId) ?? AD_PLANS[0];
+  const baseSalaries = biz.members.reduce((sum, m) => sum + (m.isFounder ? 0 : m.salary), 0);
+  const socialInsurance = Math.round(baseSalaries * SOCIAL_INSURANCE_RATE);
+  const laborCost = baseSalaries + socialInsurance;
+  const scaleOverhead = biz.isPrimary
+    ? state.stage === 'exit'
+      ? 190
+      : state.stage === 'expansion'
+        ? 115
+        : state.stage === 'growth'
+          ? 40
+          : 0
+    : 0;
   const rent = Math.round((cfg.baseRent + office.rentAdd + scaleOverhead) * state.environment.costMult);
   const adCost = ad.monthlyCost;
-  return { salaries, rent, adCost, total: salaries + rent + adCost };
+  return {
+    baseSalaries,
+    socialInsurance,
+    laborCost,
+    rent,
+    adCost,
+    total: laborCost + rent + adCost,
+  };
 }
 
-export function estimateRecurringMonthlyRevenue(state: GameState): number {
-  if (state.products.length === 0 && state.customers === 0) return 0;
-  const cfg = COMPANY_TYPES[state.companyType];
-  const env = state.environment;
-  const overseasMult = state.overseasUnlocked ? 1.35 : 1.0;
-  const repMult = 0.72 + (state.reputation / 5) * 0.56;
-  const retFactor = state.retentionRate / 100;
+export function getMonthlyFixedCost(state: GameState): {
+  baseSalaries: number;
+  socialInsurance: number;
+  salaries: number; // total laborCost (baseSalaries + socialInsurance)
+  rent: number;
+  adCost: number;
+  total: number;
+} {
+  let baseSalaries = 0;
+  let socialInsurance = 0;
+  let rent = 0;
+  let adCost = 0;
 
-  const recentProducts = state.products.slice(-4);
+  for (const biz of state.businesses) {
+    const c = getBusinessFixedCost(biz, state);
+    baseSalaries += c.baseSalaries;
+    socialInsurance += c.socialInsurance;
+    rent += c.rent;
+    adCost += c.adCost;
+  }
+
+  const salaries = baseSalaries + socialInsurance;
+  return {
+    baseSalaries,
+    socialInsurance,
+    salaries,
+    rent,
+    adCost,
+    total: salaries + rent + adCost,
+  };
+}
+
+export function estimateBusinessRecurringRevenue(
+  biz: BusinessUnit,
+  state: Pick<GameState, 'environment'>,
+): number {
+  if (biz.products.length === 0 && biz.customers === 0) return 0;
+  const cfg = COMPANY_TYPES[biz.type];
+  const env = state.environment;
+  const overseasMult = biz.overseasUnlocked ? 1.35 : 1.0;
+  const repMult = 0.72 + (biz.reputation / 5) * 0.56;
+  const retFactor = biz.retentionRate / 100;
+
+  const recentProducts = biz.products.slice(-4);
   const avgPrice =
     recentProducts.length > 0
       ? recentProducts.reduce((acc, p) => {
@@ -450,22 +930,30 @@ export function estimateRecurringMonthlyRevenue(state: GameState): number {
       : 0.25;
 
   let rev = 0;
-  if (state.companyType === 'saas') {
-    rev = state.customers * avgPrice * retFactor * 1.15;
-  } else if (state.companyType === 'food') {
-    rev = state.customers * avgPrice * (0.45 + retFactor * 0.75) * repMult;
-  } else if (state.companyType === 'media') {
-    rev = state.customers * avgPrice * (0.5 + retFactor * 0.65) * repMult;
+  if (biz.type === 'saas') {
+    rev = biz.customers * avgPrice * retFactor * 1.15;
+  } else if (biz.type === 'food') {
+    rev = biz.customers * avgPrice * (0.45 + retFactor * 0.75) * repMult;
+  } else if (biz.type === 'media') {
+    rev = biz.customers * avgPrice * (0.5 + retFactor * 0.65) * repMult;
   } else {
-    rev = state.customers * avgPrice * (0.35 + retFactor * 0.7) * repMult;
+    rev = biz.customers * avgPrice * (0.35 + retFactor * 0.7) * repMult;
   }
 
   return Math.round(rev * env.revenueMult * overseasMult);
 }
 
-export function estimateMonthlyCogs(state: GameState, grossRevenue: number): number {
-  const cfg = COMPANY_TYPES[state.companyType];
-  const recent = state.products.slice(-3);
+export function estimateRecurringMonthlyRevenue(state: GameState): number {
+  return state.businesses.reduce((sum, biz) => sum + estimateBusinessRecurringRevenue(biz, state), 0);
+}
+
+export function estimateBusinessCogs(
+  biz: BusinessUnit,
+  grossRevenue: number,
+  state: Pick<GameState, 'environment'>,
+): number {
+  const cfg = COMPANY_TYPES[biz.type];
+  const recent = biz.products.slice(-3);
   const avgCostRatio =
     recent.length > 0
       ? recent.reduce((sum, p) => {
@@ -473,11 +961,21 @@ export function estimateMonthlyCogs(state: GameState, grossRevenue: number): num
           const b = cfg.axisB.find((x) => x.id === p.axisBId);
           return sum + clamp((a?.costRatio ?? 0.2) + (b?.costRatio ?? 0), 0.05, 0.55);
         }, 0) / recent.length
-      : state.companyType === 'food' || state.companyType === 'ec'
+      : biz.type === 'food' || biz.type === 'ec'
         ? 0.32
         : 0.1;
 
   return Math.round(grossRevenue * avgCostRatio * state.environment.costMult);
+}
+
+export function estimateMonthlyCogs(state: GameState, grossRevenue?: number): number {
+  if (typeof grossRevenue === 'number' && state.businesses.length === 1) {
+    return estimateBusinessCogs(state.businesses[0], grossRevenue, state);
+  }
+  return state.businesses.reduce((sum, biz) => {
+    const rev = estimateBusinessRecurringRevenue(biz, state);
+    return sum + estimateBusinessCogs(biz, rev, state);
+  }, 0);
 }
 
 export function calculateRunway(state: GameState): {
@@ -486,22 +984,38 @@ export function calculateRunway(state: GameState): {
   isProfitable: boolean;
   monthlyFixedCost: number;
   estimatedNetProfit: number;
+  estimatedCashFlow: number;
 } {
   const fixed = getMonthlyFixedCost(state);
-  const estRev = estimateRecurringMonthlyRevenue(state);
-  const estCogs = estimateMonthlyCogs(state, estRev);
-  const estimatedNetProfit = estRev - estCogs - fixed.total;
+  let totalEstRev = 0;
+  let totalEstCogs = 0;
+  let totalCashIn = 0;
 
-  if (estimatedNetProfit >= 0) {
+  for (const biz of state.businesses) {
+    const bizRev = estimateBusinessRecurringRevenue(biz, state);
+    const bizCogs = estimateBusinessCogs(biz, bizRev, state);
+    const immediateCash = Math.round(bizRev * (1 - RECEIVABLE_RATIOS[biz.type]));
+    const arCollect = Math.max(0, Math.round(biz.accountsReceivable ?? 0));
+    totalEstRev += bizRev;
+    totalEstCogs += bizCogs;
+    totalCashIn += arCollect + immediateCash;
+  }
+
+  const estimatedNetProfit = totalEstRev - totalEstCogs - fixed.total;
+  const estimatedCashFlow = totalCashIn - totalEstCogs - fixed.total;
+
+  // Runway is strictly cash-based!
+  if (estimatedCashFlow >= 0) {
     return {
       months: null,
       netBurn: 0,
       isProfitable: true,
       monthlyFixedCost: fixed.total,
       estimatedNetProfit,
+      estimatedCashFlow,
     };
   }
-  const burn = Math.abs(estimatedNetProfit);
+  const burn = Math.abs(estimatedCashFlow);
   const months = state.cash <= 0 ? 0 : Math.round((state.cash / burn) * 10) / 10;
   return {
     months,
@@ -509,6 +1023,7 @@ export function calculateRunway(state: GameState): {
     isProfitable: false,
     monthlyFixedCost: fixed.total,
     estimatedNetProfit,
+    estimatedCashFlow,
   };
 }
 
@@ -530,6 +1045,18 @@ export function getMilestoneProgressPct(state: GameState): number | null {
         ? state.history[state.history.length - 1].revenue
         : estimateRecurringMonthlyRevenue(state);
   return clamp(Math.round((currentVal / Math.max(1, m.targetValue)) * 100), 0, 100);
+}
+
+export function calculateBusinessValuation(biz: BusinessUnit, state: GameState): number {
+  const estRev = estimateBusinessRecurringRevenue(biz, state);
+  const bizRev = Math.max(biz.lastMonthRevenue, estRev);
+  const base =
+    (biz.isPrimary ? 400 : 250) +
+    biz.customers * 2.4 +
+    bizRev * 18 +
+    biz.marketShare * 18;
+  const repMult = 0.7 + (biz.reputation / 5) * 0.6;
+  return Math.round(base * repMult);
 }
 
 export function calculateValuation(state: GameState): number {
@@ -554,16 +1081,21 @@ export function calculateValuation(state: GameState): number {
             ? 2.9
             : 3.6;
 
-  const base =
-    600 +
-    state.customers * 2.4 +
-    Math.max(lastRev, estimateRecurringMonthlyRevenue(state)) * 18 +
-    state.fame * 12 +
-    state.playerMarketShare * 25;
+  // Sum valuation across all businesses + company fame
+  const sumBizBase = state.businesses.reduce((sum, biz) => {
+    const bizRev = Math.max(biz.lastMonthRevenue, estimateBusinessRecurringRevenue(biz, state));
+    const base =
+      (biz.isPrimary ? 600 : 300) +
+      biz.customers * 2.4 +
+      bizRev * 18 +
+      biz.marketShare * 25;
+    return sum + base;
+  }, 0);
 
+  const totalBase = sumBizBase + state.fame * 12;
   const repMult = 0.7 + (state.reputation / 5) * 0.6;
   const growthMult = 1 + growthRate * 0.5;
-  const raw = base * stageMult * repMult * growthMult * state.valuationPenalty;
+  const raw = totalBase * stageMult * repMult * growthMult * state.valuationPenalty;
   return Math.max(500, Math.round(raw / 50) * 50);
 }
 
@@ -577,7 +1109,6 @@ export interface PitchOption {
 
 export function getPitchOptions(state: GameState): PitchOption[] {
   const val = calculateValuation(state);
-  const cfg = COMPANY_TYPES[state.companyType];
   const year = getGameYear(state.month);
   const isLateRoundUnlocked = year >= 7;
   const roundNames = [
@@ -612,7 +1143,7 @@ export function getPitchOptions(state: GameState): PitchOption[] {
       label: `控えめ調達（+${smallAmt.toLocaleString()}万円）`,
       amount: smallAmt,
       milestone: {
-        description: `6ヶ月以内に${cfg.customerLabel}${Math.round(baseCust * 1.4).toLocaleString()}${cfg.customerUnit}突破`,
+        description: `6ヶ月以内に全社顧客数${Math.round(baseCust * 1.4).toLocaleString()}突破`,
         targetType: 'customers',
         targetValue: Math.round(baseCust * 1.4),
         deadlineMonth: state.month + 6,
@@ -626,21 +1157,21 @@ export function getPitchOptions(state: GameState): PitchOption[] {
       label: `${isLateRoundUnlocked ? '大型成長' : '標準'}調達（+${medAmt.toLocaleString()}万円）`,
       amount: medAmt,
       milestone: {
-        description: `6ヶ月以内に月商${Math.round(baseRev * 1.65 + 140).toLocaleString()}万円を達成`,
+        description: `6ヶ月以内に全社月商${Math.round(baseRev * 1.65 + 140).toLocaleString()}万円を達成`,
         targetType: 'revenue',
         targetValue: Math.round(baseRev * 1.65 + 140),
         deadlineMonth: state.month + 6,
         rewardFame: 38,
         roundName,
       },
-      desc: '採用や広告を強化して長期スケールを狙う王道プラン。',
+      desc: '採用や新規事業投資に使える王道の成長調達プラン。',
     },
     {
       id: 'large',
       label: `${isLateRoundUnlocked ? 'プレIPO特大' : '大型'}調達（+${largeAmt.toLocaleString()}万円）`,
       amount: largeAmt,
       milestone: {
-        description: `6ヶ月以内に月商${Math.round(baseRev * 2.15 + 280).toLocaleString()}万円を達成`,
+        description: `6ヶ月以内に全社月商${Math.round(baseRev * 2.15 + 280).toLocaleString()}万円を達成`,
         targetType: 'revenue',
         targetValue: Math.round(baseRev * 2.15 + 280),
         deadlineMonth: state.month + 6,
@@ -648,14 +1179,15 @@ export function getPitchOptions(state: GameState): PitchOption[] {
         roundName,
       },
       desc: isLateRoundUnlocked
-        ? '7年目解禁の大型ラウンド！巨額資金で10年末IPOへ一気に勝負をかけます。'
+        ? '7年目解禁の大型ラウンド！巨額資金で多角化＆10年末IPOへ勝負をかけます。'
         : '巨額の軍資金を獲得！ただし投資家の期待も高く未達時は次回評価減。',
     },
   ];
 }
 
-export function getRepetitionDecay(state: GameState, axisAId: string, axisBId: string): number {
-  const recent = state.products.slice(-4);
+export function getRepetitionDecay(state: GameState, axisAId: string, axisBId: string, biz?: BusinessUnit): number {
+  const target = biz ?? getActiveBusiness(state);
+  const recent = target.products.slice(-4);
   const key = getComboKey(axisAId, axisBId);
   let repeats = 0;
   for (const p of recent) {
@@ -682,22 +1214,23 @@ export function startProject(
     launchDevImmediately?: boolean;
   },
 ): GameState {
+  const active = getActiveBusiness(state);
   const maxSlots = getMaxProjectSlots(state);
   if (params.slotIndex >= maxSlots) return state;
-  if (state.activeProjects.some((p) => p.slotIndex === params.slotIndex)) return state;
+  if (active.activeProjects.some((p) => p.slotIndex === params.slotIndex)) return state;
 
-  const autoName = generateAutoProductName(state.companyType, params.axisAId, params.axisBId);
+  const autoName = generateAutoProductName(active.type, params.axisAId, params.axisBId);
   const finalName = params.name.trim() || autoName;
 
   const lot: StockLotLevel = params.stockLot ?? 'standard';
   let upfrontCost = 0;
-  if (state.companyType === 'ec') {
+  if (active.type === 'ec') {
     upfrontCost = lot === 'low' ? 15 : lot === 'standard' ? 35 : 70;
   }
 
   const project: ActiveProject = {
     slotIndex: params.slotIndex,
-    id: `proj_${state.month}_${Date.now()}_${params.slotIndex}`,
+    id: `proj_${active.id}_${state.month}_${Date.now()}_${params.slotIndex}`,
     name: finalName,
     axisAId: params.axisAId,
     axisBId: params.axisBId,
@@ -712,10 +1245,9 @@ export function startProject(
     deathMarch: !!params.deathMarch,
   };
 
-  // Death march costs loyalty & fatigue immediately on assigned non-founder members!
   const assignedSet = new Set(Object.values(params.assignedIds).filter(Boolean));
   const updatedMembers = params.deathMarch
-    ? state.members.map((m) =>
+    ? active.members.map((m) =>
         assignedSet.has(m.id) && !m.isFounder
           ? {
               ...m,
@@ -724,35 +1256,42 @@ export function startProject(
             }
           : m,
       )
-    : state.members;
+    : active.members;
 
   const shouldLaunch = params.launchDevImmediately !== false;
-  const nextBase: GameState = {
-    ...state,
-    cash: Math.max(0, state.cash - upfrontCost),
-    members: updatedMembers,
-    activeProjects: [...state.activeProjects, project],
-    activeModal: null,
-    tutorialStep: state.tutorialStep === 0 ? 1 : state.tutorialStep,
-    recentLog: [
-      params.deathMarch
-        ? `「${finalName}」をデスマーチ体制で企画！（品質UP・忠誠度低下注意）`
-        : `「${finalName}」を企画しました！`,
-      ...state.recentLog.slice(0, 14),
-    ],
-  };
+  const nextBase = updateActiveBusiness(
+    {
+      ...state,
+      cash: Math.max(0, state.cash - upfrontCost),
+      activeModal: null,
+      tutorialStep: state.tutorialStep === 0 ? 1 : state.tutorialStep,
+      recentLog: [
+        params.deathMarch
+          ? `【${active.name}】「${finalName}」をデスマーチ体制で企画！（品質UP・忠誠度低下注意）`
+          : `【${active.name}】「${finalName}」を企画しました！`,
+        ...state.recentLog.slice(0, 14),
+      ],
+    },
+    (biz) => ({
+      ...biz,
+      members: updatedMembers,
+      activeProjects: [...biz.activeProjects, project],
+    }),
+  );
 
   return shouldLaunch ? beginDevelopmentPhase(nextBase) : nextBase;
 }
 
 export function beginDevelopmentPhase(state: GameState): GameState {
-  if (state.activeProjects.length === 0) return state;
+  if (!hasAnyQueuedProject(state)) return state;
 
-  // Calculate base bugRisk from team fatigue, perfectionists, and deathMarch
+  const allMembers = state.businesses.flatMap((b) => b.members);
+  const allProjects = state.businesses.flatMap((b) => b.activeProjects);
+
   const avgFatigue =
-    state.members.reduce((sum, m) => sum + m.fatigue, 0) / Math.max(1, state.members.length);
-  const hasDeathMarch = state.activeProjects.some((p) => p.deathMarch);
-  const hasPerfectionist = state.members.some(
+    allMembers.reduce((sum, m) => sum + m.fatigue, 0) / Math.max(1, allMembers.length);
+  const hasDeathMarch = allProjects.some((p) => p.deathMarch);
+  const hasPerfectionist = allMembers.some(
     (m) => m.personality === 'perfectionist' && m.restingMonths === 0,
   );
 
@@ -781,60 +1320,69 @@ export function useDevIntervention(state: GameState, kind: 'snack' | 'bugfix'): 
   if (kind === 'snack') {
     const cost = 15;
     if (state.cash < cost) return state;
-    return {
-      ...state,
-      cash: state.cash - cost,
-      devInterventionsLeft: state.devInterventionsLeft - 1,
-      members: state.members.map((m) => ({
+    const nextBusinesses = state.businesses.map((biz) => ({
+      ...biz,
+      members: biz.members.map((m) => ({
         ...m,
         fatigue: clamp(m.fatigue - 16, 0, 100),
         loyalty: m.isFounder ? 100 : clamp(m.loyalty + 3, 0, 100),
       })),
+    }));
+    return syncActiveBusinessMirrors({
+      ...state,
+      cash: state.cash - cost,
+      devInterventionsLeft: state.devInterventionsLeft - 1,
+      businesses: nextBusinesses,
       recentLog: [
-        '【介入】メンバーに差し入れ！（資金-15万・全員疲労回復・忠誠度+3）',
+        '【介入】全社メンバーに差し入れ！（資金-15万・全員疲労回復・忠誠度+3）',
         ...state.recentLog.slice(0, 14),
       ],
-    };
+    });
   }
 
   // kind === 'bugfix'
-  return {
-    ...state,
-    devInterventionsLeft: state.devInterventionsLeft - 1,
-    bugRisk: clamp(Math.round((state.bugRisk - 0.18) * 100) / 100, 0.03, 0.65),
-    monthElapsedSec: Math.max(0, state.monthElapsedSec - 4.5),
-    activeProjects: state.activeProjects.map((p) => ({
+  const nextBusinesses = state.businesses.map((biz) => ({
+    ...biz,
+    activeProjects: biz.activeProjects.map((p) => ({
       ...p,
       progress: Math.max(5, p.progress - 10),
       qualityScore: p.qualityScore + 6,
     })),
+  }));
+  return syncActiveBusinessMirrors({
+    ...state,
+    devInterventionsLeft: state.devInterventionsLeft - 1,
+    bugRisk: clamp(Math.round((state.bugRisk - 0.18) * 100) / 100, 0.03, 0.65),
+    monthElapsedSec: Math.max(0, state.monthElapsedSec - 4.5),
+    businesses: nextBusinesses,
     recentLog: [
       '【介入】バグ即修正を実施！（進捗-10%・品質+6・バグ事故率大幅ダウン）',
       ...state.recentLog.slice(0, 14),
     ],
-  };
+  });
 }
 
 export function skipDevelopmentPhase(state: GameState, rng: RngFn = Math.random): GameState {
   if (state.phase !== 'developing') return state;
-  let current = state;
-  const devDuration = getDevPhaseDurationSec(current);
-  const remainingSimSec = Math.max(0.5, devDuration - current.monthElapsedSec + 1);
-  // Step cleanly through remaining simulation (avoid blocking mid-dev event during explicit skip)
-  current = {
-    ...current,
-    activeProjects: current.activeProjects.map((p) => ({ ...p, midEventTriggered: true })),
+  const devDuration = getDevPhaseDurationSec(state);
+  const remainingSimSec = Math.max(0.5, devDuration - state.monthElapsedSec + 1);
+  const current = syncActiveBusinessMirrors({
+    ...state,
+    businesses: state.businesses.map((biz) => ({
+      ...biz,
+      activeProjects: biz.activeProjects.map((p) => ({ ...p, midEventTriggered: true })),
+    })),
     activeModal: null,
-  };
+  });
   return advanceSimulation(current, remainingSimSec / current.speed, rng);
 }
 
-function getAssignedMembers(state: GameState, project: ActiveProject): Member[] {
+function getAssignedMembers(biz: BusinessUnit, project: ActiveProject): Member[] {
   const ids = Object.values(project.assignedIds).filter(Boolean) as string[];
-  const list = state.members.filter((m) => ids.includes(m.id) && m.restingMonths === 0);
+  const list = biz.members.filter((m) => ids.includes(m.id) && m.restingMonths === 0);
   if (list.length === 0) {
-    const founder = state.members.find((m) => m.isFounder);
-    return founder ? [founder] : [];
+    const fallback = biz.members.find((m) => m.isFounder) ?? biz.members[0];
+    return fallback ? [fallback] : [];
   }
   return list;
 }
@@ -876,24 +1424,29 @@ export function completeProjectRelease(
   state: GameState,
   project: ActiveProject,
   rng: RngFn = Math.random,
+  businessId?: string,
 ): { nextState: GameState; released: ReleasedProduct } {
-  const cfg = COMPANY_TYPES[state.companyType];
+  const targetBiz =
+    (businessId ? state.businesses.find((b) => b.id === businessId) : null) ??
+    state.businesses.find((b) => b.activeProjects.some((p) => p.id === project.id)) ??
+    getActiveBusiness(state);
+
+  const cfg = COMPANY_TYPES[targetBiz.type];
   const axisA = cfg.axisA.find((a) => a.id === project.axisAId) ?? cfg.axisA[0];
   const axisB = cfg.axisB.find((b) => b.id === project.axisBId) ?? cfg.axisB[0];
-  const synergy = evaluateSynergy(state.companyType, project.axisAId, project.axisBId);
+  const synergy = evaluateSynergy(targetBiz.type, project.axisAId, project.axisBId);
   const synergyMult = getSynergyMultiplier(synergy);
-  const wasTrend = state.currentTrendAxisA === project.axisAId;
+  const wasTrend = targetBiz.currentTrendAxisA === project.axisAId;
   const trendMult = wasTrend ? 1.35 : 1.0;
-  const repeatMult = getRepetitionDecay(state, project.axisAId, project.axisBId);
-  const ad = AD_PLANS.find((a) => a.id === state.adPlanId) ?? AD_PLANS[0];
-  const overseasMult = state.overseasUnlocked ? 1.35 : 1.0;
+  const repeatMult = getRepetitionDecay(state, project.axisAId, project.axisBId, targetBiz);
+  const ad = AD_PLANS.find((a) => a.id === targetBiz.adPlanId) ?? AD_PLANS[0];
+  const overseasMult = targetBiz.overseasUnlocked ? 1.35 : 1.0;
 
-  const team = getAssignedMembers(state, project);
+  const team = getAssignedMembers(targetBiz, project);
   const makerBonus = project.assignedIds.maker ? 1.15 : 0.92;
   const presenterBonus = project.assignedIds.presenter ? 1.15 : 0.92;
   const sellerBonus = project.assignedIds.seller ? 1.18 : 0.9;
 
-  // Check bug accident roll using current bugRisk (reduced by バグ即修正!)
   const hadBugAccident = rng() < state.bugRisk;
   const bugPenalty = hadBugAccident ? 0.78 : 1.0;
 
@@ -905,7 +1458,7 @@ export function completeProjectRelease(
   let buzzMult = 1.0;
   let inventoryLoss = 0;
 
-  if (state.companyType === 'media') {
+  if (targetBiz.type === 'media') {
     const roll = rng();
     if (roll < 0.26) {
       wasBuzz = true;
@@ -914,8 +1467,8 @@ export function completeProjectRelease(
       wasControversy = true;
       buzzMult = 0.72;
     }
-  } else if (state.companyType === 'food') {
-    buzzMult = 0.85 + (state.reputation / 5) * 0.45;
+  } else if (targetBiz.type === 'food') {
+    buzzMult = 0.85 + (targetBiz.reputation / 5) * 0.45;
     if (rng() < 0.18 && synergy === 'god') {
       wasBuzz = true;
       buzzMult *= 1.35;
@@ -937,18 +1490,22 @@ export function completeProjectRelease(
 
   let newCustomers = Math.max(18, Math.round(baseDemand));
 
-  // Competitor major release pain: rival steals part of new customers!
   let stolenByCompetitorName: string | undefined;
   let stolenCustomers = 0;
-  if (state.pendingCompetitorEffect && state.pendingCompetitorEffect.customerStealRatio > 0) {
-    const rival = state.competitors.find((c) => c.id === state.pendingCompetitorEffect?.competitorId);
-    stolenCustomers = Math.round(newCustomers * state.pendingCompetitorEffect.customerStealRatio);
+  if (
+    targetBiz.competitors.length > 0 &&
+    targetBiz.pendingCompetitorEffect &&
+    targetBiz.pendingCompetitorEffect.customerStealRatio > 0
+  ) {
+    const rival = targetBiz.competitors.find(
+      (c) => c.id === targetBiz.pendingCompetitorEffect?.competitorId,
+    );
+    stolenCustomers = Math.round(newCustomers * targetBiz.pendingCompetitorEffect.customerStealRatio);
     newCustomers = Math.max(12, newCustomers - stolenCustomers);
     stolenByCompetitorName = rival?.name;
   }
 
-  // EC inventory lot cap & unsold stock loss
-  if (state.companyType === 'ec') {
+  if (targetBiz.type === 'ec') {
     const lotCapacity =
       project.stockLot === 'low'
         ? Math.round(160 + state.fame * 1.2)
@@ -966,11 +1523,11 @@ export function completeProjectRelease(
 
   const unitPrice = axisA.basePrice * axisB.basePrice;
   let initialRevenue = 0;
-  if (state.companyType === 'saas') {
+  if (targetBiz.type === 'saas') {
     initialRevenue = Math.round(newCustomers * unitPrice * 1.15 * state.environment.revenueMult);
-  } else if (state.companyType === 'food') {
+  } else if (targetBiz.type === 'food') {
     initialRevenue = Math.round(newCustomers * unitPrice * 1.85 * state.environment.revenueMult);
-  } else if (state.companyType === 'media') {
+  } else if (targetBiz.type === 'media') {
     initialRevenue = Math.round(newCustomers * unitPrice * 1.45 * state.environment.revenueMult);
   } else {
     initialRevenue = Math.max(
@@ -978,6 +1535,9 @@ export function completeProjectRelease(
       Math.round(newCustomers * unitPrice * 1.65 * state.environment.revenueMult) - inventoryLoss,
     );
   }
+
+  // Profit vs Cash separation: only immediate cash ratio hits cash now; the rest is collected next month!
+  const immediateCash = Math.round(initialRevenue * (1 - RECEIVABLE_RATIOS[targetBiz.type]));
 
   const rawRating =
     2.4 +
@@ -988,7 +1548,7 @@ export function completeProjectRelease(
     (hadBugAccident ? 0.45 : 0);
   const rating = Math.round(clamp(rawRating, 1.2, 5.0) * 10) / 10;
 
-  const reviews = pickUserReviews(state.companyType, rating, wasControversy || hadBugAccident, rng);
+  const reviews = pickUserReviews(targetBiz.type, rating, wasControversy || hadBugAccident, rng);
 
   const released: ReleasedProduct = {
     id: project.id,
@@ -1016,9 +1576,9 @@ export function completeProjectRelease(
   };
 
   const comboKey = getComboKey(project.axisAId, project.axisBId);
-  const prevCombo = state.discoveredCombos[comboKey];
+  const prevCombo = targetBiz.discoveredCombos[comboKey];
   const updatedCombos = {
-    ...state.discoveredCombos,
+    ...targetBiz.discoveredCombos,
     [comboKey]: {
       key: comboKey,
       axisAId: project.axisAId,
@@ -1030,9 +1590,8 @@ export function completeProjectRelease(
     },
   };
 
-  // Level up, fatigue & loyalty shift for participating members
   const teamIds = new Set(team.map((m) => m.id));
-  const updatedMembers = state.members.map((m) => {
+  const updatedMembers = targetBiz.members.map((m) => {
     if (!teamIds.has(m.id)) return m;
     const pMeta = PERSONALITY_META[m.personality];
     const gainedExp = 35 + Math.round(quality * 0.35);
@@ -1060,41 +1619,50 @@ export function completeProjectRelease(
   });
 
   const repDelta =
-    (rating - state.reputation) * 0.28 +
+    (rating - targetBiz.reputation) * 0.28 +
     (wasControversy ? -0.3 : 0) +
     (hadBugAccident ? -0.15 : 0);
-  const newRep = Math.round(clamp(state.reputation + repDelta, 1.0, 5.0) * 10) / 10;
+  const newRep = Math.round(clamp(targetBiz.reputation + repDelta, 1.0, 5.0) * 10) / 10;
   const retentionShift =
     (quality >= 65 ? 2.5 : quality >= 45 ? 1.0 : -1.5) +
     (synergy === 'god' ? 2.5 : synergy === 'mismatch' ? -2.0 : 0) +
     (project.assignedIds.presenter ? 1.0 : 0) -
     (hadBugAccident ? 2.0 : 0);
-  const maxRetention = state.companyType === 'saas' ? 97 : 90;
-  const newRetention = Math.round(clamp(state.retentionRate + retentionShift, 38, maxRetention));
+  const maxRetention = targetBiz.type === 'saas' ? 97 : 90;
+  const newRetention = Math.round(clamp(targetBiz.retentionRate + retentionShift, 38, maxRetention));
   const fameGain = Math.round(
     6 + rating * 2.5 + (synergy === 'god' ? 10 : 0) + (wasBuzz ? 16 : 0) + (wasTrend ? 5 : 0),
   );
 
-  let nextState: GameState = {
-    ...state,
-    cash: state.cash + initialRevenue,
-    customers: state.customers + newCustomers,
-    reputation: newRep,
-    retentionRate: newRetention,
-    fame: state.fame + fameGain,
-    members: updatedMembers,
-    activeProjects: state.activeProjects.filter((p) => p.id !== project.id),
-    products: [...state.products, released],
-    discoveredCombos: updatedCombos,
-    totalRevenueAccum: state.totalRevenueAccum + initialRevenue,
-    pendingRelease: released,
-    activeModal: state.activeModal ?? 'release',
-    eventQueue: state.activeModal ? [...state.eventQueue, 'release'] : state.eventQueue,
-    recentLog: [
-      `「${released.name}」リリース！売上+${initialRevenue}万・新規${cfg.customerLabel}+${newCustomers}${cfg.customerUnit}`,
-      ...state.recentLog.slice(0, 14),
-    ],
-  };
+  let nextState = updateBusinessById(
+    {
+      ...state,
+      cash: state.cash + immediateCash,
+      fame: state.fame + fameGain,
+      totalRevenueAccum: state.totalRevenueAccum + initialRevenue,
+      pendingRelease: state.pendingRelease ?? released,
+      activeModal: state.activeModal ?? 'release',
+      eventQueue:
+        state.activeModal && state.activeModal !== 'release'
+          ? [...state.eventQueue, 'release']
+          : state.eventQueue,
+      recentLog: [
+        `【${targetBiz.name}】「${released.name}」リリース！売上+${initialRevenue}万（即時入金+${immediateCash}万）・新規${cfg.customerLabel}+${newCustomers}${cfg.customerUnit}`,
+        ...state.recentLog.slice(0, 14),
+      ],
+    },
+    targetBiz.id,
+    (biz) => ({
+      ...biz,
+      customers: biz.customers + newCustomers,
+      reputation: newRep,
+      retentionRate: newRetention,
+      members: updatedMembers,
+      activeProjects: biz.activeProjects.filter((p) => p.id !== project.id),
+      products: [...biz.products, released],
+      discoveredCombos: updatedCombos,
+    }),
+  );
 
   nextState = applyFameUnlocks(nextState);
   nextState = evaluateStageAndAchievements(nextState);
@@ -1103,7 +1671,7 @@ export function completeProjectRelease(
 }
 
 export function applyFameUnlocks(state: GameState): GameState {
-  let officeLevel = state.officeLevel;
+  let targetOfficeLevel: 1 | 2 | 3 = state.officeLevel;
   let overseasUnlocked = state.overseasUnlocked;
   const unlocked = new Set(state.unlockedFameTiers);
   const logs = [...state.recentLog];
@@ -1111,29 +1679,44 @@ export function applyFameUnlocks(state: GameState): GameState {
   for (const u of FAME_UNLOCKS) {
     if (state.fame >= u.fame && !unlocked.has(u.fame)) {
       unlocked.add(u.fame);
-      if (u.id === 'office_2' && officeLevel < 2) officeLevel = 2;
-      if (u.id === 'office_3' && officeLevel < 3) officeLevel = 3;
+      if (u.id === 'office_2' && targetOfficeLevel < 2) targetOfficeLevel = 2;
+      if (u.id === 'office_3' && targetOfficeLevel < 3) targetOfficeLevel = 3;
       if (u.id === 'overseas') overseasUnlocked = true;
       logs.unshift(`【解放】${u.title}（${u.desc}）`);
     }
   }
 
-  return {
+  const nextBusinesses = state.businesses.map((b) => ({
+    ...b,
+    officeLevel:
+      b.isPrimary && targetOfficeLevel > b.officeLevel
+        ? targetOfficeLevel
+        : b.officeLevel,
+    overseasUnlocked: b.overseasUnlocked || overseasUnlocked,
+  }));
+
+  return syncActiveBusinessMirrors({
     ...state,
-    officeLevel,
+    businesses: nextBusinesses,
     overseasUnlocked,
     unlockedFameTiers: Array.from(unlocked).sort((a, b) => a - b),
     recentLog: logs.slice(0, 16),
-  };
+  });
 }
 
 export function evaluateIpoReview(state: GameState): IpoReviewResult {
-  const cfg = COMPANY_TYPES[state.companyType];
+  const primary = state.businesses.find((b) => b.isPrimary) ?? state.businesses[0];
+  const cfg = COMPANY_TYPES[primary.type];
   const valuation = calculateValuation(state);
   const valuationTarget = cfg.exitValuationTarget;
 
+  // Company-wide market presence: primary share + bonus from additional businesses
+  const maxShare = Math.max(...state.businesses.map((b) => b.marketShare));
+  const multiBizBonus = (state.businesses.length - 1) * 4;
+  const effectiveShare = clamp(maxShare + multiBizBonus, 1, 95);
+
   const valuationScore = clamp(Math.round((valuation / valuationTarget) * 40), 0, 40);
-  const shareScore = clamp(Math.round((state.playerMarketShare / 35) * 35), 0, 35);
+  const shareScore = clamp(Math.round((effectiveShare / 35) * 35), 0, 35);
   const reputationScore = clamp(Math.round(((state.reputation - 2.0) / 2.5) * 25), 0, 25);
   const totalScore = clamp(valuationScore + shareScore + reputationScore, 0, 100);
 
@@ -1143,15 +1726,15 @@ export function evaluateIpoReview(state: GameState): IpoReviewResult {
 
   const summaryComment = ipoApproved
     ? grade === 'S'
-      ? '圧巻の評価額・市場シェア・評判！証券取引所の全審査員が絶賛し、歴史的なIPO上場が承認されました！'
-      : '10年間の着実な成長が高く評価され、念願の新規株式上場（IPO）が正式に承認されました！'
+      ? `全${state.businesses.length}事業の圧巻の企業価値とブランド評判！証券取引所の全審査員が絶賛し、歴史的なIPO上場が承認されました！`
+      : `10年間の着実な事業成長が高く評価され、念願の新規株式上場（IPO）が正式に承認されました！`
     : '上場基準（総合65点）まであと一歩届きませんでした…大手からの買収提示を受け入れるか、このまま未上場で継続経営してさらなる成長を目指しましょう！';
 
   return {
     valuation,
     valuationTarget,
     valuationScore,
-    marketShare: state.playerMarketShare,
+    marketShare: effectiveShare,
     shareScore,
     reputation: state.reputation,
     reputationScore,
@@ -1163,7 +1746,8 @@ export function evaluateIpoReview(state: GameState): IpoReviewResult {
 }
 
 export function evaluateStageAndAchievements(state: GameState): GameState {
-  const cfg = COMPANY_TYPES[state.companyType];
+  const primary = state.businesses.find((b) => b.isPrimary) ?? state.businesses[0];
+  const cfg = COMPANY_TYPES[primary.type];
   let stage = state.stage;
   const year = getGameYear(state.month);
   const logs = [...state.recentLog];
@@ -1172,42 +1756,48 @@ export function evaluateStageAndAchievements(state: GameState): GameState {
       ? state.history[state.history.length - 1].revenue
       : estimateRecurringMonthlyRevenue(state);
   const bestRev = Math.max(lastRev, estimateRecurringMonthlyRevenue(state));
+  const bestShare = Math.max(...state.businesses.map((b) => b.marketShare));
+  const bestRetention = Math.max(...state.businesses.map((b) => b.retentionRate));
 
-  // Forward-only stage progression with Year Gates (2Y=PMF, 4Y=Growth, 6Y=Expansion); existing stages NEVER demote!
+  // Forward-only company-wide stage progression with Year Gates (2Y=PMF, 4Y=Growth, 6Y=Expansion)
   if (
     stage === 'seed' &&
     year >= STAGE_YEAR_GATES.pmf &&
-    state.retentionRate >= cfg.pmfRetentionTarget &&
+    bestRetention >= cfg.pmfRetentionTarget &&
     state.customers >= cfg.pmfCustomerTarget
   ) {
     stage = 'pmf';
-    logs.unshift('【ステージ昇格】PMF達成！主指標が成長率・評価額に切り替わりました！');
+    logs.unshift('【全社ステージ昇格】PMF達成！主指標が成長率・企業評価額に切り替わりました！');
   }
   if (
     stage === 'pmf' &&
     year >= STAGE_YEAR_GATES.growth &&
     bestRev >= cfg.growthRevenueTarget &&
-    state.playerMarketShare >= 18
+    bestShare >= 18
   ) {
     stage = 'growth';
-    logs.unshift('【ステージ昇格】急成長フェーズ突入！注目度と評価額が大幅アップ！');
+    logs.unshift('【全社ステージ昇格】急成長フェーズ突入！注目度と評価額が大幅アップ！');
   }
   if (
     stage === 'growth' &&
     year >= STAGE_YEAR_GATES.expansion &&
     bestRev >= cfg.expansionRevenueTarget &&
-    state.playerMarketShare >= 28
+    bestShare >= 28
   ) {
     stage = 'expansion';
-    logs.unshift('【ステージ昇格】拡大期突入！本格スケール体制で10年目IPO審査を目指そう！');
+    logs.unshift('【全社ステージ昇格】拡大期突入！複数事業と全社スケールで10年目IPO審査を目指そう！');
   }
 
+  const allProducts = state.businesses.flatMap((b) => b.products);
+  const allCombos = state.businesses.flatMap((b) => Object.values(b.discoveredCombos));
+  const totalMembers = getTotalMemberCount(state);
+
   const ach = new Set(state.achievements);
-  if (state.products.length >= 1) ach.add('first_release');
+  if (allProducts.length >= 1) ach.add('first_release');
   if (state.history.some((h) => h.netProfit > 0)) ach.add('first_profit');
-  if (Object.values(state.discoveredCombos).some((c) => c.synergy === 'god')) ach.add('god_synergy');
-  if (state.members.length >= 2) ach.add('first_hire');
-  if (state.members.length >= 6) ach.add('full_team');
+  if (allCombos.some((c) => c.synergy === 'god')) ach.add('god_synergy');
+  if (totalMembers >= 2) ach.add('first_hire');
+  if (totalMembers >= 6) ach.add('full_team');
   if (stage !== 'seed') ach.add('pmf_reached');
   if (stage === 'growth' || stage === 'expansion' || stage === 'exit') ach.add('growth_reached');
   if (stage === 'expansion' || stage === 'exit') ach.add('expansion_reached');
@@ -1215,7 +1805,7 @@ export function evaluateStageAndAchievements(state: GameState): GameState {
   if (state.customers >= 10000) ach.add('customers_10k');
   if (state.reputation >= 4.5) ach.add('rep_45');
   if (state.fundingRound >= 1) ach.add('first_funding');
-  if (Object.keys(state.discoveredCombos).length >= 15) ach.add('encyclopedia_15');
+  if (allCombos.length >= 15) ach.add('encyclopedia_15');
   if (state.overseasUnlocked) ach.add('overseas_unlock');
   if (state.exitType === 'ma') ach.add('ma_clear');
   if (state.exitType === 'ipo') ach.add('ipo_clear');
@@ -1230,11 +1820,13 @@ export function evaluateStageAndAchievements(state: GameState): GameState {
 
 function pickAnnualAward(state: GameState): AwardResult {
   const year = Math.floor(state.month / 12);
-  const recentYearProducts = state.products.filter((p) => p.releaseMonth > state.month - 12);
+  const allProducts = state.businesses.flatMap((b) => b.products);
+  const recentYearProducts = allProducts.filter((p) => p.releaseMonth > state.month - 12);
   const bestProd =
     recentYearProducts.sort((a, b) => b.rating * 100 + b.quality - (a.rating * 100 + a.quality))[0] ??
-    state.products[state.products.length - 1];
+    allProducts[allProducts.length - 1];
 
+  const primary = state.businesses.find((b) => b.isPrimary) ?? state.businesses[0];
   const categories: Record<CompanyTypeId, string> = {
     saas: 'ベスト・クラウドサービス賞',
     food: 'フード・イノベーション大賞',
@@ -1245,7 +1837,7 @@ function pickAnnualAward(state: GameState): AwardResult {
   if (!bestProd) {
     return {
       year,
-      categoryName: categories[state.companyType],
+      categoryName: categories[primary.type],
       nominated: false,
       won: false,
       productName: '該当作品なし',
@@ -1262,7 +1854,7 @@ function pickAnnualAward(state: GameState): AwardResult {
   if (won) {
     return {
       year,
-      categoryName: categories[state.companyType],
+      categoryName: categories[primary.type],
       nominated: true,
       won: true,
       productName: bestProd.name,
@@ -1274,7 +1866,7 @@ function pickAnnualAward(state: GameState): AwardResult {
   if (nominated) {
     return {
       year,
-      categoryName: categories[state.companyType],
+      categoryName: categories[primary.type],
       nominated: true,
       won: false,
       productName: bestProd.name,
@@ -1285,7 +1877,7 @@ function pickAnnualAward(state: GameState): AwardResult {
   }
   return {
     year,
-    categoryName: categories[state.companyType],
+    categoryName: categories[primary.type],
     nominated: false,
     won: false,
     productName: bestProd.name,
@@ -1296,150 +1888,302 @@ function pickAnnualAward(state: GameState): AwardResult {
 }
 
 export function processMonthlySettlement(state: GameState, rng: RngFn = Math.random): GameState {
-  const cfg = COMPANY_TYPES[state.companyType];
-  const fixed = getMonthlyFixedCost(state);
-  const recurringRevenue = estimateRecurringMonthlyRevenue(state);
-  const thisMonthProducts = state.products.filter((p) => p.releaseMonth === state.month);
-  const productRevenue = thisMonthProducts.reduce((sum, p) => sum + p.initialRevenue, 0);
+  const isGrowthOrHigher =
+    state.stage === 'growth' || state.stage === 'expansion' || state.stage === 'exit';
 
-  const totalRevenue = recurringRevenue + productRevenue;
-  const cogsAndInventory = estimateMonthlyCogs(state, recurringRevenue);
-  const endMonthCashDelta = recurringRevenue - cogsAndInventory - fixed.total;
-  const netProfit = totalRevenue - cogsAndInventory - fixed.total;
-  const burnRate = Math.max(0, -netProfit);
-  const endingCash = Math.round(state.cash + endMonthCashDelta);
+  const businessPLs: BusinessPLRecord[] = [];
+  const nextBusinesses: BusinessUnit[] = [];
+  const logs = [...state.recentLog];
 
-  // Competitor monthly roll & market share tug-of-war (100% zero-sum)
-  const trendLabel = cfg.axisA.find((a) => a.id === state.currentTrendAxisA)?.label ?? '';
-  const rivalRoll = rollCompetitorMonthlyAction(state.competitors, state.month, trendLabel, rng);
-  const rivalEffect = rivalRoll.effect;
+  let totalRevenue = 0;
+  let totalRecurringRevenue = 0;
+  let totalProductRevenue = 0;
+  let totalCogs = 0;
+  let totalBaseSalaries = 0;
+  let totalSocialInsurance = 0;
+  let totalLaborCost = 0;
+  let totalAdCost = 0;
+  let totalRent = 0;
+  let totalOperatingProfit = 0;
+  let totalReceivableCollected = 0;
+  let totalNewReceivable = 0;
+  let totalMonthlyCashChange = 0;
+  let totalEndMonthCashDelta = 0;
+  let totalAdFame = 0;
 
-  const avgProductRating =
-    thisMonthProducts.length > 0
-      ? thisMonthProducts.reduce((s, p) => s + p.rating, 0) / thisMonthProducts.length
+  let primaryHeadline = '';
+  let primaryCustomerImpact = 0;
+  let primaryShareForRecord = 10;
+  let primaryCompShares: { id: string; name: string; share: number }[] = [];
+
+  for (const biz of state.businesses) {
+    const cfg = COMPANY_TYPES[biz.type];
+    const fixed = getBusinessFixedCost(biz, state);
+    const recurringRevenue = estimateBusinessRecurringRevenue(biz, state);
+    const thisMonthProducts = biz.products.filter((p) => p.releaseMonth === state.month);
+    const productRevenue = thisMonthProducts.reduce((sum, p) => sum + p.initialRevenue, 0);
+    const revenue = recurringRevenue + productRevenue;
+    const cogs = estimateBusinessCogs(biz, recurringRevenue, state);
+
+    const arRatio = RECEIVABLE_RATIOS[biz.type];
+    const receivableCollected = Math.max(0, Math.round(biz.accountsReceivable ?? 0));
+    const productImmediateCash = thisMonthProducts.reduce(
+      (sum, p) => sum + Math.round(p.initialRevenue * (1 - arRatio)),
+      0,
+    );
+    const productNewAR = productRevenue - productImmediateCash;
+    const recurringImmediateCash = Math.round(recurringRevenue * (1 - arRatio));
+    const recurringNewAR = recurringRevenue - recurringImmediateCash;
+    const newReceivable = productNewAR + recurringNewAR;
+
+    const businessProfit = revenue - cogs - fixed.total;
+    // Cash change over the entire month = businessProfit + receivableCollected - newReceivable
+    const bizCashChange = businessProfit + receivableCollected - newReceivable;
+    // Cash delta left to apply at settlement (productImmediateCash was already added at release)
+    const bizEndMonthCashDelta = receivableCollected + recurringImmediateCash - cogs - fixed.total;
+
+    // Market share & rivals
+    let nextCompetitors = biz.competitors;
+    let nextMarketShare = biz.marketShare;
+    let nextHeadline = biz.industryNews;
+    let nextPendingRivalEffect = biz.pendingCompetitorEffect;
+    let rivalBaseDrain = 0;
+
+    const avgProductRating =
+      thisMonthProducts.length > 0
+        ? thisMonthProducts.reduce((s, p) => s + p.rating, 0) / thisMonthProducts.length
+        : biz.reputation;
+
+    if (biz.competitors.length === 2) {
+      const trendLabel = cfg.axisA.find((a) => a.id === biz.currentTrendAxisA)?.label ?? '';
+      const rivalRoll = rollCompetitorMonthlyAction(biz.competitors, state.month, trendLabel, rng);
+      const rivalEffect = rivalRoll.effect;
+
+      const playerShareGain =
+        (thisMonthProducts.length > 0 ? (avgProductRating - 2.9) * 2.4 : -0.8) +
+        (state.fame > 80 ? 0.8 : 0) +
+        rivalEffect.shareShiftPlayer;
+
+      const shareResult = normalizeMarketShares(
+        biz.marketShare + playerShareGain,
+        rivalRoll.updatedCompetitors,
+        rivalEffect.competitorId,
+        rivalEffect.eventType === 'major_release' ? 3 : rivalEffect.eventType === 'stumble' ? -3 : 1,
+      );
+      nextCompetitors = shareResult.competitors;
+      nextMarketShare = shareResult.playerShare;
+      nextHeadline = rivalEffect.headline;
+      nextPendingRivalEffect = rivalEffect;
+
+      if (rivalEffect.eventType === 'major_release') {
+        rivalBaseDrain = Math.round(biz.customers * 0.05);
+      }
+
+      if (biz.isPrimary) {
+        primaryHeadline = rivalEffect.headline;
+        primaryCustomerImpact = rivalBaseDrain > 0 ? -rivalBaseDrain : 0;
+        primaryShareForRecord = nextMarketShare;
+        primaryCompShares = nextCompetitors.map((c) => ({
+          id: c.id,
+          name: c.name,
+          share: c.marketShare,
+        }));
+      }
+    } else {
+      // 2nd-4th businesses: simplified market share vs 市場全体
+      const shareDelta =
+        (thisMonthProducts.length > 0 ? (avgProductRating - 2.8) * 2.2 : -0.5) +
+        (biz.reputation >= 4.0 ? 0.6 : 0);
+      nextMarketShare = clamp(Math.round(biz.marketShare + shareDelta), 1, 88);
+      nextHeadline = `【${biz.name}】市場全体シェア ${nextMarketShare}%（顧客${biz.customers.toLocaleString()}）`;
+      nextPendingRivalEffect = null;
+    }
+
+    // Customer retention
+    const churnRate = clamp((100 - biz.retentionRate) / 100, 0.03, 0.45);
+    const organicGrowth = biz.reputation >= 3.8 ? Math.round(biz.customers * 0.06) : 0;
+    const retainedCustomers = Math.max(
+      0,
+      Math.round(biz.customers * (1 - churnRate * 0.35) + organicGrowth - rivalBaseDrain),
+    );
+
+    // Members monthly fatigue & loyalty update
+    const updatedMembers = biz.members.map((m) => {
+      if (m.isFounder) {
+        return { ...m, fatigue: clamp(m.fatigue - 6, 0, 75), loyalty: 100 };
+      }
+      if (m.restingMonths > 0) {
+        return {
+          ...m,
+          restingMonths: m.restingMonths - 1,
+          fatigue: clamp(m.fatigue - 45, 0, 100),
+          monthsWithoutRest: 0,
+        };
+      }
+      const nextNoRest = m.monthsWithoutRest + 1;
+      const nextNoRaise = m.monthsWithoutRaise + 1;
+      let loyaltyDelta = 0;
+      if (m.fatigue >= 70) loyaltyDelta -= 6;
+      if (nextNoRest >= 4) loyaltyDelta -= 5;
+      if (isGrowthOrHigher && nextNoRaise >= 3) loyaltyDelta -= 5;
+
+      return {
+        ...m,
+        fatigue: clamp(m.fatigue + 2, 0, 100),
+        loyalty: clamp(m.loyalty + loyaltyDelta, 0, 100),
+        monthsWithoutRest: nextNoRest,
+        monthsWithoutRaise: nextNoRaise,
+      };
+    });
+
+    // Trend rotation per business
+    let currentTrendAxisA = biz.currentTrendAxisA;
+    let nextTrendAxisA = biz.nextTrendAxisA;
+    let trendMonthsLeft = biz.trendMonthsLeft - 1;
+    const availA = getAvailableAxisA(state, biz.type);
+    if (trendMonthsLeft <= 0) {
+      currentTrendAxisA = nextTrendAxisA;
+      const others = availA.filter((a) => a.id !== currentTrendAxisA);
+      nextTrendAxisA = others[Math.floor(rng() * others.length)]?.id ?? availA[0].id;
+      trendMonthsLeft = 2;
+      if (biz.id === state.activeBusinessId) {
+        const newTrendLabel = availA.find((a) => a.id === currentTrendAxisA)?.label ?? '';
+        logs.unshift(`【流行変化・${biz.name}】今期の流行は「${newTrendLabel}」に移りました！`);
+      }
+    }
+
+    const ad = AD_PLANS.find((a) => a.id === biz.adPlanId) ?? AD_PLANS[0];
+    totalAdFame += ad.famePerMonth;
+
+    totalRevenue += revenue;
+    totalRecurringRevenue += recurringRevenue;
+    totalProductRevenue += productRevenue;
+    totalCogs += cogs;
+    totalBaseSalaries += fixed.baseSalaries;
+    totalSocialInsurance += fixed.socialInsurance;
+    totalLaborCost += fixed.laborCost;
+    totalAdCost += fixed.adCost;
+    totalRent += fixed.rent;
+    totalOperatingProfit += businessProfit;
+    totalReceivableCollected += receivableCollected;
+    totalNewReceivable += newReceivable;
+    totalMonthlyCashChange += bizCashChange;
+    totalEndMonthCashDelta += bizEndMonthCashDelta;
+
+    businessPLs.push({
+      businessId: biz.id,
+      businessName: biz.name,
+      businessType: biz.type,
+      revenue,
+      recurringRevenue,
+      productRevenue,
+      cogs,
+      baseSalaries: fixed.baseSalaries,
+      socialInsurance: fixed.socialInsurance,
+      laborCost: fixed.laborCost,
+      adCost: fixed.adCost,
+      rent: fixed.rent,
+      businessProfit,
+      receivableCollected,
+      newReceivable,
+      cashChange: bizCashChange,
+      customers: retainedCustomers,
+      reputation: biz.reputation,
+      marketShare: nextMarketShare,
+    });
+
+    nextBusinesses.push({
+      ...biz,
+      customers: retainedCustomers,
+      members: updatedMembers,
+      competitors: nextCompetitors,
+      marketShare: nextMarketShare,
+      industryNews: nextHeadline,
+      pendingCompetitorEffect: nextPendingRivalEffect,
+      currentTrendAxisA,
+      nextTrendAxisA,
+      trendMonthsLeft,
+      accountsReceivable: newReceivable,
+      lastMonthRevenue: revenue,
+      lastMonthProfit: businessProfit,
+      lastMonthCashFlow: bizCashChange,
+    });
+  }
+
+  const endingCash = Math.round(state.cash + totalEndMonthCashDelta);
+  const burnRate = Math.max(0, -totalMonthlyCashChange);
+  let fame = state.fame + totalAdFame + (totalOperatingProfit > 0 ? 3 : 0);
+
+  const totalCustomersAfter = nextBusinesses.reduce((s, b) => s + b.customers, 0);
+  const totalWeight = nextBusinesses.reduce((s, b) => s + Math.max(100, b.customers), 0);
+  const companyRepAfter =
+    totalWeight > 0
+      ? Math.round(
+          clamp(
+            nextBusinesses.reduce((s, b) => s + b.reputation * Math.max(100, b.customers), 0) /
+              totalWeight,
+            1.0,
+            5.0,
+          ) * 10,
+        ) / 10
       : state.reputation;
-  const playerShareGain =
-    (thisMonthProducts.length > 0 ? (avgProductRating - 2.9) * 2.4 : -0.8) +
-    (state.fame > 80 ? 0.8 : 0) +
-    rivalEffect.shareShiftPlayer;
 
-  const shareResult = normalizeMarketShares(
-    state.playerMarketShare + playerShareGain,
-    rivalRoll.updatedCompetitors,
-    rivalEffect.competitorId,
-    rivalEffect.eventType === 'major_release' ? 3 : rivalEffect.eventType === 'stumble' ? -3 : 1,
-  );
-
-  // Customer retention & competitor attack impact
-  const churnRate = clamp((100 - state.retentionRate) / 100, 0.03, 0.45);
-  const organicGrowth = state.reputation >= 3.8 ? Math.round(state.customers * 0.06) : 0;
-  const rivalBaseDrain =
-    rivalEffect.eventType === 'major_release'
-      ? Math.round(state.customers * 0.05)
-      : 0;
-  const retainedCustomers = Math.max(
-    0,
-    Math.round(state.customers * (1 - churnRate * 0.35) + organicGrowth - rivalBaseDrain),
-  );
-
-  const ad = AD_PLANS.find((a) => a.id === state.adPlanId) ?? AD_PLANS[0];
-  let fame = state.fame + ad.famePerMonth + (netProfit > 0 ? 3 : 0);
+  const activeBizAfter =
+    nextBusinesses.find((b) => b.id === state.activeBusinessId) ?? nextBusinesses[0];
 
   const record: MonthlyRecord = {
     month: state.month,
     revenue: totalRevenue,
-    recurringRevenue,
-    productRevenue,
-    salaries: fixed.salaries,
-    rent: fixed.rent,
-    adCost: fixed.adCost,
-    cogsAndInventory,
-    netProfit,
+    recurringRevenue: totalRecurringRevenue,
+    productRevenue: totalProductRevenue,
+    salaries: totalLaborCost,
+    baseSalaries: totalBaseSalaries,
+    socialInsurance: totalSocialInsurance,
+    rent: totalRent,
+    adCost: totalAdCost,
+    cogsAndInventory: totalCogs,
+    netProfit: totalOperatingProfit,
+    cashChange: totalMonthlyCashChange,
+    receivableCollected: totalReceivableCollected,
+    newReceivable: totalNewReceivable,
+    endingReceivable: totalNewReceivable,
+    businessPLs,
     burnRate,
     endingCash,
-    customers: retainedCustomers,
-    reputation: state.reputation,
-    retentionRate: state.retentionRate,
+    customers: totalCustomersAfter,
+    reputation: companyRepAfter,
+    retentionRate: activeBizAfter.retentionRate,
     fame,
-    playerShare: shareResult.playerShare,
-    competitorShares: shareResult.competitors.map((c) => ({
-      id: c.id,
-      name: c.name,
-      share: c.marketShare,
-    })),
-    competitorHeadline: rivalEffect.headline,
-    competitorCustomerImpact: rivalBaseDrain > 0 ? -rivalBaseDrain : 0,
+    playerShare: primaryShareForRecord,
+    competitorShares: primaryCompShares,
+    competitorHeadline: primaryHeadline || activeBizAfter.industryNews,
+    competitorCustomerImpact: primaryCustomerImpact,
   };
-
-  // Update resting, fatigue, and loyalty consequences (改善4)
-  const isGrowthOrHigher =
-    state.stage === 'growth' || state.stage === 'expansion' || state.stage === 'exit';
-
-  const updatedMembers = state.members.map((m) => {
-    if (m.isFounder) {
-      return { ...m, fatigue: clamp(m.fatigue - 6, 0, 75), loyalty: 100 };
-    }
-    if (m.restingMonths > 0) {
-      return {
-        ...m,
-        restingMonths: m.restingMonths - 1,
-        fatigue: clamp(m.fatigue - 45, 0, 100),
-        monthsWithoutRest: 0,
-      };
-    }
-    const nextNoRest = m.monthsWithoutRest + 1;
-    const nextNoRaise = m.monthsWithoutRaise + 1;
-    let loyaltyDelta = 0;
-    if (m.fatigue >= 70) loyaltyDelta -= 6;
-    if (nextNoRest >= 4) loyaltyDelta -= 5;
-    if (isGrowthOrHigher && nextNoRaise >= 3) loyaltyDelta -= 5;
-
-    return {
-      ...m,
-      fatigue: clamp(m.fatigue + 2, 0, 100),
-      loyalty: clamp(m.loyalty + loyaltyDelta, 0, 100),
-      monthsWithoutRest: nextNoRest,
-      monthsWithoutRaise: nextNoRaise,
-    };
-  });
 
   // Check funding milestone
   let activeMilestone = state.activeMilestone;
   let valuationPenalty = state.valuationPenalty;
   const achievements = new Set(state.achievements);
-  const logs = [...state.recentLog];
 
   if (activeMilestone) {
     const reached =
       activeMilestone.targetType === 'customers'
-        ? retainedCustomers >= activeMilestone.targetValue
+        ? totalCustomersAfter >= activeMilestone.targetValue
         : totalRevenue >= activeMilestone.targetValue;
 
     if (reached) {
       fame += activeMilestone.rewardFame;
       valuationPenalty = clamp(valuationPenalty + 0.12, 0.7, 1.35);
       achievements.add('milestone_clear');
-      logs.unshift(`【マイルストーン達成】${activeMilestone.description}！知名度+${activeMilestone.rewardFame}`);
+      logs.unshift(
+        `【マイルストーン達成】${activeMilestone.description}！知名度+${activeMilestone.rewardFame}`,
+      );
       activeMilestone = null;
     } else if (state.month >= activeMilestone.deadlineMonth) {
       valuationPenalty = clamp(valuationPenalty - 0.18, 0.65, 1.35);
       logs.unshift('【マイルストーン未達】期限切れにより次回評価額が下がります…');
       activeMilestone = null;
     }
-  }
-
-  // Rotate trend
-  let currentTrendAxisA = state.currentTrendAxisA;
-  let nextTrendAxisA = state.nextTrendAxisA;
-  let trendMonthsLeft = state.trendMonthsLeft - 1;
-  const availA = getAvailableAxisA({ ...state, fame });
-  if (trendMonthsLeft <= 0) {
-    currentTrendAxisA = nextTrendAxisA;
-    const others = availA.filter((a) => a.id !== currentTrendAxisA);
-    nextTrendAxisA = others[Math.floor(rng() * others.length)]?.id ?? availA[0].id;
-    trendMonthsLeft = 2;
-    const newTrendLabel = availA.find((a) => a.id === currentTrendAxisA)?.label ?? '';
-    logs.unshift(`【流行変化】今期の流行は「${newTrendLabel}」に移りました！`);
   }
 
   // Rotate macro environment
@@ -1456,25 +2200,27 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
   const newHistory = [...state.history, record];
   const queue: ActiveModal[] = [...state.eventQueue];
 
-  // Bankruptcy check
+  // Bankruptcy check STRICTLY on cash <= 0 (including 黒字倒産 when netProfit > 0!)
   if (endingCash <= 0) {
-    return {
+    const kuroji = totalOperatingProfit > 0;
+    return syncActiveBusinessMirrors({
       ...state,
       phase: 'decision',
       monthElapsedSec: 0,
       cash: endingCash,
-      customers: retainedCustomers,
       fame,
-      members: updatedMembers,
-      competitors: shareResult.competitors,
-      playerMarketShare: shareResult.playerShare,
-      industryNews: rivalEffect.headline,
+      businesses: nextBusinesses,
       history: newHistory,
       pendingSettlement: record,
       activeModal: 'gameover',
       eventQueue: [],
-      recentLog: ['資金が尽きてしまいました…倒産（ゲームオーバー）', ...logs].slice(0, 16),
-    };
+      recentLog: [
+        kuroji
+          ? '黒字倒産！利益はプラスでしたが、売掛金回収前に手元の現金が尽きてしまいました…'
+          : '現金が尽きてしまいました…倒産（ゲームオーバー）',
+        ...logs,
+      ].slice(0, 16),
+    });
   }
 
   let pendingQuarterly: MonthlyRecord[] | null = state.pendingQuarterly;
@@ -1498,8 +2244,12 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     queue.push('pitch');
   }
 
+  const primaryBizAfter = nextBusinesses.find((b) => b.isPrimary) ?? nextBusinesses[0];
+
   if (state.month % 12 === 0) {
-    const award = pickAnnualAward({ ...state, fame, history: newHistory });
+    const award = pickAnnualAward(
+      syncActiveBusinessMirrors({ ...state, businesses: nextBusinesses, fame, history: newHistory }),
+    );
     pendingAward = award;
     cashAfterBonus += award.prizeCash;
     fame += award.fameGain;
@@ -1508,11 +2258,12 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
 
     const nextYear = getGameYear(nextMonth);
     if (nextYear >= 2 && nextYear <= 9 && !unlockedYears.includes(nextYear)) {
-      const unlockDef = ANNUAL_UNLOCKS[state.companyType].find((u) => u.year === nextYear);
+      const unlockDef = ANNUAL_UNLOCKS[primaryBizAfter.type].find((u) => u.year === nextYear);
       if (unlockDef) {
         unlockedYears.push(nextYear);
         if (nextYear === 6) {
           overseasUnlocked = true;
+          for (const b of nextBusinesses) b.overseasUnlocked = true;
         }
         if (nextYear === 9) {
           majorCampaignActive = true;
@@ -1531,20 +2282,20 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
   }
 
   // Evaluate 10th-Year December IPO Review (Month 120 ONLY!) & Year 8+ M&A Offer
-  const tempStateForVal: GameState = {
+  const tempStateForVal = syncActiveBusinessMirrors({
     ...state,
     month: nextMonth,
     cash: cashAfterBonus,
-    customers: retainedCustomers,
     fame,
     overseasUnlocked,
     majorCampaignActive,
-    playerMarketShare: shareResult.playerShare,
+    businesses: nextBusinesses,
     history: newHistory,
     valuationPenalty,
-  };
+  });
   const val = calculateValuation(tempStateForVal);
   const currentYear = getGameYear(state.month);
+  const primaryCfg = COMPANY_TYPES[primaryBizAfter.type];
 
   if (state.month === IPO_REVIEW_MONTH && !state.hasCleared) {
     pendingIpoReview = evaluateIpoReview(tempStateForVal);
@@ -1556,51 +2307,51 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     state.month < IPO_REVIEW_MONTH &&
     lastMaOfferYear < currentYear &&
     (state.stage === 'expansion' || state.stage === 'growth') &&
-    val >= cfg.exitValuationTarget * 0.65
+    val >= primaryCfg.exitValuationTarget * 0.65
   ) {
     lastMaOfferYear = currentYear;
     queue.push('exit_offer');
   }
 
-  // Loyalty <= 30 Rival Poaching / Transfer Event check (改善4)
+  // Loyalty <= 30 Rival Poaching / Transfer Event check (from primary business or any business)
   let pendingEvent = state.pendingEvent;
-  const lowLoyaltyMembers = updatedMembers.filter(
-    (m) => !m.isFounder && m.loyalty <= 30 && m.restingMonths === 0,
+  const allNonFounders = nextBusinesses.flatMap((b) =>
+    b.members
+      .filter((m) => !m.isFounder && m.loyalty <= 30 && m.restingMonths === 0)
+      .map((m) => ({ member: m, biz: b })),
   );
-  if (lowLoyaltyMembers.length > 0 && !pendingEvent) {
-    const target = lowLoyaltyMembers.sort((a, b) => a.loyalty - b.loyalty)[0];
-    const poachChance = target.loyalty <= 15 ? 0.85 : 0.55;
+  if (allNonFounders.length > 0 && !pendingEvent) {
+    const targetEntry = allNonFounders.sort((a, b) => a.member.loyalty - b.member.loyalty)[0];
+    const poachChance = targetEntry.member.loyalty <= 15 ? 0.85 : 0.55;
     if (rng() < poachChance) {
-      const rival = shareResult.competitors[rng() < 0.5 ? 0 : 1];
-      pendingEvent = buildPoachOrQuitEvent(target, rival);
-      queue.push('event');
+      const rivalPool =
+        targetEntry.biz.competitors.length === 2
+          ? targetEntry.biz.competitors
+          : primaryBizAfter.competitors;
+      const rival = rivalPool[rng() < 0.5 ? 0 : 1];
+      if (rival) {
+        pendingEvent = buildPoachOrQuitEvent(targetEntry.member, rival);
+        queue.push('event');
+      }
     }
   }
 
-  let nextState: GameState = {
+  let nextState: GameState = syncActiveBusinessMirrors({
     ...state,
     month: nextMonth,
-    phase: 'decision', // Return cleanly to paused Decision Phase for the new month!
+    phase: 'decision',
     monthElapsedSec: 0,
     devInterventionsLeft: 2,
     bugRisk: 0.22,
     cash: cashAfterBonus,
-    customers: retainedCustomers,
     fame,
     overseasUnlocked,
     majorCampaignActive,
     unlockedYears,
     lastMaOfferYear,
     fastModeUnlocked,
-    members: updatedMembers,
-    competitors: shareResult.competitors,
-    playerMarketShare: shareResult.playerShare,
-    industryNews: rivalEffect.headline,
-    pendingCompetitorEffect: rivalEffect,
+    businesses: nextBusinesses,
     history: newHistory,
-    currentTrendAxisA,
-    nextTrendAxisA,
-    trendMonthsLeft,
     environment,
     activeMilestone,
     valuationPenalty,
@@ -1612,12 +2363,12 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     pendingAnnualUnlock,
     pendingIpoReview,
     pendingEvent,
-    totalRevenueAccum: state.totalRevenueAccum + recurringRevenue,
-    consecutiveProfitMonths: netProfit > 0 ? state.consecutiveProfitMonths + 1 : 0,
+    totalRevenueAccum: state.totalRevenueAccum + totalRecurringRevenue,
+    consecutiveProfitMonths: totalOperatingProfit > 0 ? state.consecutiveProfitMonths + 1 : 0,
     activeModal: state.activeModal ?? 'settlement',
     eventQueue: state.activeModal ? [...queue, 'settlement'] : queue,
-    recentLog: [rivalEffect.headline, ...logs].slice(0, 16),
-  };
+    recentLog: [primaryHeadline || activeBizAfter.industryNews, ...logs].slice(0, 16),
+  });
 
   nextState = applyFameUnlocks(nextState);
   nextState = evaluateStageAndAchievements(nextState);
@@ -1625,12 +2376,12 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
 }
 
 export function pickRandomEvent(state: GameState, isDevEvent: boolean, rng: RngFn = Math.random): GameEvent {
+  const active = getActiveBusiness(state);
   const pool = CHOICE_EVENTS.filter(
     (e) =>
-      (e.category === 'common' || e.category === state.companyType) &&
+      (e.category === 'common' || e.category === active.type) &&
       (isDevEvent ? true : !e.isDevEvent),
   );
-  // Prioritize 2-choice dilemma events (~65% of the time) for engaging risk/reward tension
   const dilemmas = pool.filter((e) => e.isDilemma && !state.seenEvents.includes(e.id));
   if (dilemmas.length > 0 && rng() < 0.65) {
     return dilemmas[Math.floor(rng() * dilemmas.length)];
@@ -1646,23 +2397,27 @@ export function advanceSimulation(
   rng: RngFn = Math.random,
 ): GameState {
   if (realDeltaSec <= 0) return state;
-  // 改善1: Decision phase strictly freezes game clock!
   if (state.phase !== 'developing') return state;
   if (state.activeModal !== null) return state;
 
   const simSec = realDeltaSec * state.speed;
+  const devDuration = getDevPhaseDurationSec(state);
+  const fastModeScale = DEV_PHASE_DURATION_SEC / devDuration;
+
   let nextState: GameState = {
     ...state,
     monthElapsedSec: state.monthElapsedSec + simSec,
   };
 
-  if (nextState.activeProjects.length > 0) {
-    const updatedProjects: ActiveProject[] = [];
-    const completedProjects: ActiveProject[] = [];
-    let triggeredDevEvent: GameEvent | null = null;
+  const completedPairs: { bizId: string; proj: ActiveProject }[] = [];
+  let triggeredDevEvent: GameEvent | null = null;
 
-    for (const proj of nextState.activeProjects) {
-      const team = getAssignedMembers(nextState, proj);
+  const updatedBusinesses = nextState.businesses.map((biz) => {
+    if (biz.activeProjects.length === 0) return biz;
+    const updatedProjects: ActiveProject[] = [];
+
+    for (const proj of biz.activeProjects) {
+      const team = getAssignedMembers(biz, proj);
       const avgSpeed =
         team.reduce((sum, m) => {
           const pm = PERSONALITY_META[m.personality];
@@ -1678,9 +2433,6 @@ export function advanceSimulation(
           return sum + m.skill * pm.qualityBonus * fatigueFactor;
         }, 0) / Math.max(1, team.length);
 
-      // Tuned to finish in ~40-45 sim seconds normally, or ~20-22s in post-clear Fast Mode!
-      const devDuration = getDevPhaseDurationSec(nextState);
-      const fastModeScale = DEV_PHASE_DURATION_SEC / devDuration;
       const crunchBoost = proj.deathMarch ? 1.25 : 1.0;
       const progressPerSec =
         (1.65 + avgSpeed / 65) *
@@ -1700,8 +2452,12 @@ export function advanceSimulation(
         appealScore: proj.appealScore + appealGain,
       };
 
-      // Mid-dev dilemma/event around 48% progress
-      if (!updated.midEventTriggered && updated.progress >= 48 && updated.progress < 96 && !triggeredDevEvent) {
+      if (
+        !updated.midEventTriggered &&
+        updated.progress >= 48 &&
+        updated.progress < 96 &&
+        !triggeredDevEvent
+      ) {
         updated.midEventTriggered = true;
         if (rng() < 0.85) {
           triggeredDevEvent = pickRandomEvent(nextState, true, rng);
@@ -1709,38 +2465,40 @@ export function advanceSimulation(
       }
 
       if (updated.progress >= 100 || nextState.monthElapsedSec >= devDuration) {
-        completedProjects.push({ ...updated, progress: 100 });
+        completedPairs.push({ bizId: biz.id, proj: { ...updated, progress: 100 } });
       } else {
         updatedProjects.push(updated);
       }
     }
 
-    nextState = {
-      ...nextState,
+    return {
+      ...biz,
       activeProjects: updatedProjects,
     };
+  });
 
-    if (triggeredDevEvent && completedProjects.length === 0) {
-      nextState = {
-        ...nextState,
-        pendingEvent: triggeredDevEvent,
-        seenEvents: [...nextState.seenEvents.slice(-25), triggeredDevEvent.id],
-        activeModal: 'event',
-      };
-    }
+  nextState = syncActiveBusinessMirrors({
+    ...nextState,
+    businesses: updatedBusinesses,
+  });
 
-    for (const done of completedProjects) {
-      const res = completeProjectRelease(nextState, done, rng);
-      nextState = res.nextState;
-    }
+  const resolvedDevEvent = triggeredDevEvent as GameEvent | null;
+  if (resolvedDevEvent && completedPairs.length === 0) {
+    nextState = {
+      ...nextState,
+      pendingEvent: resolvedDevEvent,
+      seenEvents: [...nextState.seenEvents.slice(-25), resolvedDevEvent.id],
+      activeModal: 'event',
+    };
   }
 
-  // When dev phase finishes (all projects completed or devDuration reached), run Monthly Settlement & return to Decision Phase
+  for (const done of completedPairs) {
+    const res = completeProjectRelease(nextState, done.proj, rng, done.bizId);
+    nextState = res.nextState;
+  }
+
   const devDurationEnd = getDevPhaseDurationSec(nextState);
-  if (
-    nextState.activeProjects.length === 0 ||
-    nextState.monthElapsedSec >= devDurationEnd
-  ) {
+  if (!hasAnyQueuedProject(nextState) || nextState.monthElapsedSec >= devDurationEnd) {
     nextState = processMonthlySettlement(nextState, rng);
   }
 
@@ -1755,7 +2513,6 @@ export function resolveEventChoice(
   const ev = state.pendingEvent;
   if (!ev) return state;
 
-  // Determine whether risky dilemma branch triggered an accident!
   const wasAccident =
     typeof choice.riskChance === 'number' &&
     choice.riskEffects !== undefined &&
@@ -1765,29 +2522,39 @@ export function resolveEventChoice(
   const outcomeText = wasAccident ? (choice.riskOutcomeText ?? choice.outcomeText) : choice.outcomeText;
   const deltas: string[] = [];
 
+  const active = getActiveBusiness(state);
   let cash = state.cash;
-  let reputation = state.reputation;
-  let customers = state.customers;
   let fame = state.fame;
-  let retentionRate = state.retentionRate;
   let bugRisk = state.bugRisk;
-  let members = [...state.members];
-  let activeProjects = [...state.activeProjects];
-  let competitors = [...state.competitors];
-  let playerMarketShare = state.playerMarketShare;
-  let industryNews = state.industryNews;
+
+  let bizRep = active.reputation;
+  let bizCustomers = active.customers;
+  let bizRetention = active.retentionRate;
+  let bizMembers = [...active.members];
+  let bizActiveProjects = [...active.activeProjects];
+  let bizCompetitors = [...active.competitors];
+  let bizMarketShare = active.marketShare;
+  let bizIndustryNews = active.industryNews;
+
+  // Handle cross-business poaching target if member belongs to another business
+  let nextBusinesses = [...state.businesses];
+  const memberOwnerBiz = eff.leaveMemberId
+    ? state.businesses.find((b) => b.members.some((m) => m.id === eff.leaveMemberId))
+    : ev.targetMemberName
+      ? state.businesses.find((b) => b.members.some((m) => m.name === ev.targetMemberName))
+      : null;
 
   if (eff.cash) {
     cash = Math.max(0, cash + eff.cash);
-    deltas.push(`資金 ${eff.cash > 0 ? '+' : ''}${eff.cash}万円`);
+    deltas.push(`現金 ${eff.cash > 0 ? '+' : ''}${eff.cash}万円`);
   }
   if (eff.reputation) {
-    reputation = Math.round(clamp(reputation + eff.reputation, 1.0, 5.0) * 10) / 10;
+    bizRep = Math.round(clamp(bizRep + eff.reputation, 1.0, 5.0) * 10) / 10;
     deltas.push(`評判 ${eff.reputation > 0 ? '+' : ''}${eff.reputation.toFixed(2)}`);
   }
   if (eff.customers) {
-    customers = Math.max(0, customers + eff.customers);
-    const label = COMPANY_TYPES[state.companyType].customerLabel;
+    bizCustomers = Math.max(0, bizCustomers + eff.customers);
+    const label = COMPANY_TYPES[active.type].customerLabel;
     deltas.push(`${label} ${eff.customers > 0 ? '+' : ''}${eff.customers}`);
   }
   if (eff.fame) {
@@ -1795,18 +2562,18 @@ export function resolveEventChoice(
     deltas.push(`知名度 ${eff.fame > 0 ? '+' : ''}${eff.fame}`);
   }
   if (eff.retention) {
-    retentionRate = clamp(retentionRate + eff.retention, 35, 98);
-    deltas.push(`${COMPANY_TYPES[state.companyType].retentionLabel} ${eff.retention > 0 ? '+' : ''}${eff.retention}%`);
+    bizRetention = clamp(bizRetention + eff.retention, 35, 98);
+    deltas.push(`${COMPANY_TYPES[active.type].retentionLabel} ${eff.retention > 0 ? '+' : ''}${eff.retention}%`);
   }
   if (eff.fatigue) {
-    members = members.map((m) => ({
+    bizMembers = bizMembers.map((m) => ({
       ...m,
       fatigue: clamp(m.fatigue + eff.fatigue!, 0, m.isFounder ? 75 : 100),
     }));
     deltas.push(`全員の疲労 ${eff.fatigue > 0 ? '+' : ''}${eff.fatigue}`);
   }
   if (eff.loyalty) {
-    members = members.map((m) =>
+    bizMembers = bizMembers.map((m) =>
       m.isFounder ? m : { ...m, loyalty: clamp(m.loyalty + eff.loyalty!, 0, 100) },
     );
     deltas.push(`忠誠度 ${eff.loyalty > 0 ? '+' : ''}${eff.loyalty}`);
@@ -1815,8 +2582,8 @@ export function resolveEventChoice(
     bugRisk = clamp(Math.round((bugRisk + eff.bugRiskDelta) * 100) / 100, 0.03, 0.65);
     deltas.push(`バグ率 ${eff.bugRiskDelta > 0 ? '+' : ''}${Math.round(eff.bugRiskDelta * 100)}%`);
   }
-  if ((eff.projectQuality || eff.projectProgress) && activeProjects.length > 0) {
-    activeProjects = activeProjects.map((p, idx) =>
+  if ((eff.projectQuality || eff.projectProgress) && bizActiveProjects.length > 0) {
+    bizActiveProjects = bizActiveProjects.map((p, idx) =>
       idx === 0
         ? {
             ...p,
@@ -1828,27 +2595,63 @@ export function resolveEventChoice(
     if (eff.projectQuality) deltas.push(`開発品質 ${eff.projectQuality > 0 ? '+' : ''}${eff.projectQuality}`);
     if (eff.projectProgress) deltas.push(`開発進捗 ${eff.projectProgress > 0 ? '+' : ''}${eff.projectProgress}%`);
   }
+
+  // Apply active-business edits first
+  nextBusinesses = nextBusinesses.map((b) =>
+    b.id === active.id
+      ? {
+          ...b,
+          reputation: bizRep,
+          customers: bizCustomers,
+          retentionRate: bizRetention,
+          members: bizMembers,
+          activeProjects: bizActiveProjects,
+          competitors: bizCompetitors,
+          marketShare: bizMarketShare,
+          industryNews: bizIndustryNews,
+        }
+      : b,
+  );
+
+  // Apply leave/transfer or raise on the actual business owning the target member
   if (eff.leaveMemberId) {
-    const leaving = members.find((m) => m.id === eff.leaveMemberId);
-    members = members.filter((m) => m.id !== eff.leaveMemberId);
-    // Transfer to rival boosts competitor devSpeed & updates Industry News Ticker! (改善4)
+    const owner = memberOwnerBiz ?? active;
+    const leaving = owner.members.find((m) => m.id === eff.leaveMemberId);
+    nextBusinesses = nextBusinesses.map((b) => {
+      if (b.id !== owner.id) return b;
+      return {
+        ...b,
+        members: b.members.filter((m) => m.id !== eff.leaveMemberId),
+      };
+    });
     if (eff.transferToCompetitorId && leaving) {
-      const rival = competitors.find((c) => c.id === eff.transferToCompetitorId);
+      const rivalBiz =
+        nextBusinesses.find((b) => b.competitors.some((c) => c.id === eff.transferToCompetitorId)) ??
+        nextBusinesses[0];
+      const rival = rivalBiz.competitors.find((c) => c.id === eff.transferToCompetitorId);
       const speedBoost = Math.max(8, Math.round(leaving.speed * 0.22));
-      competitors = competitors.map((c) =>
-        c.id === eff.transferToCompetitorId
-          ? {
-              ...c,
-              devSpeed: Math.min(120, c.devSpeed + speedBoost),
-              recruitedExMembers: [...(c.recruitedExMembers ?? []), leaving.name],
-            }
-          : c,
-      );
-      const norm = normalizeMarketShares(playerMarketShare - 2, competitors, eff.transferToCompetitorId, 3);
-      playerMarketShare = norm.playerShare;
-      competitors = norm.competitors;
+      nextBusinesses = nextBusinesses.map((b) => {
+        if (b.id !== rivalBiz.id) return b;
+        const updatedComps = b.competitors.map((c) =>
+          c.id === eff.transferToCompetitorId
+            ? {
+                ...c,
+                devSpeed: Math.min(120, c.devSpeed + speedBoost),
+                recruitedExMembers: [...(c.recruitedExMembers ?? []), leaving.name],
+              }
+            : c,
+        );
+        const norm = normalizeMarketShares(b.marketShare - 2, updatedComps, eff.transferToCompetitorId, 3);
+        return {
+          ...b,
+          competitors: norm.competitors,
+          marketShare: norm.playerShare,
+          industryNews: rival
+            ? `【衝撃移籍】元自社の${leaving.name}が${rival.name}へ移籍！開発スピード+${speedBoost}『${rival.catchphrase}』と${rival.ceoName}社長`
+            : b.industryNews,
+        };
+      });
       if (rival) {
-        industryNews = `【衝撃移籍】元自社の${leaving.name}が${rival.name}へ移籍！開発スピード+${speedBoost}『${rival.catchphrase}』と${rival.ceoName}社長`;
         deltas.push(`${leaving.name}が${rival.name}へ移籍（競合速度+${speedBoost}）`);
       }
     } else {
@@ -1856,27 +2659,23 @@ export function resolveEventChoice(
     }
   }
   if (eff.salaryRaise && ev.targetMemberName) {
-    members = members.map((m) =>
-      m.name === ev.targetMemberName
-        ? { ...m, salary: m.salary + eff.salaryRaise!, monthsWithoutRaise: 0 }
-        : m,
-    );
+    nextBusinesses = nextBusinesses.map((b) => ({
+      ...b,
+      members: b.members.map((m) =>
+        m.name === ev.targetMemberName
+          ? { ...m, salary: m.salary + eff.salaryRaise!, monthsWithoutRaise: 0 }
+          : m,
+      ),
+    }));
     deltas.push(`${ev.targetMemberName}の月給 +${eff.salaryRaise}万円`);
   }
 
-  let nextState: GameState = {
+  let nextState: GameState = syncActiveBusinessMirrors({
     ...state,
     cash,
-    reputation,
-    customers,
     fame,
-    retentionRate,
     bugRisk,
-    members,
-    activeProjects,
-    competitors,
-    playerMarketShare,
-    industryNews,
+    businesses: nextBusinesses,
     pendingEventOutcome: {
       eventTitle: ev.title,
       choiceLabel: choice.label,
@@ -1888,7 +2687,7 @@ export function resolveEventChoice(
       `【イベント】${ev.title} → ${choice.label}${wasAccident ? '（事故発生！）' : ''}`,
       ...state.recentLog.slice(0, 14),
     ],
-  };
+  });
 
   nextState = applyFameUnlocks(nextState);
   nextState = evaluateStageAndAchievements(nextState);
@@ -1915,7 +2714,8 @@ export function closeCurrentModal(state: GameState): GameState {
 }
 
 export function hireCandidate(state: GameState, candidateId: string): GameState {
-  if (state.members.length >= getMaxMembers(state)) return state;
+  const active = getActiveBusiness(state);
+  if (active.members.length >= getMaxMembers(state, active)) return state;
   if (state.recruitedIds.includes(candidateId)) return state;
   const tmpl = CANDIDATE_POOL.find((c) => c.id === candidateId);
   if (!tmpl) return state;
@@ -1932,87 +2732,111 @@ export function hireCandidate(state: GameState, candidateId: string): GameState 
     restingMonths: 0,
   };
 
-  const nextState: GameState = {
-    ...state,
-    cash: state.cash - tmpl.hiringFee,
-    members: [...state.members, newMember],
-    recruitedIds: [...state.recruitedIds, candidateId],
-    recentLog: [
-      `${tmpl.name}（${COMPANY_TYPES[state.companyType].roleNames[tmpl.role]}・忠誠度${newMember.loyalty}）を採用しました！`,
-      ...state.recentLog.slice(0, 14),
-    ],
-  };
+  const nextState = updateActiveBusiness(
+    {
+      ...state,
+      cash: state.cash - tmpl.hiringFee,
+      recruitedIds: [...state.recruitedIds, candidateId],
+      recentLog: [
+        `【${active.name}】${tmpl.name}（${COMPANY_TYPES[active.type].roleNames[tmpl.role]}・忠誠度${newMember.loyalty}）を採用しました！`,
+        ...state.recentLog.slice(0, 14),
+      ],
+    },
+    (biz) => ({
+      ...biz,
+      members: [...biz.members, newMember],
+    }),
+  );
 
   return evaluateStageAndAchievements(nextState);
 }
 
-// 改善4: Trade-off loyalty recovery #1 — Special Paid Leave (slows month's dev, recovers fatigue + loyalty)
 export function giveMemberRest(state: GameState, memberId: string): GameState {
-  const target = state.members.find((m) => m.id === memberId);
+  const active = getActiveBusiness(state);
+  const target = active.members.find((m) => m.id === memberId);
   if (!target || target.isFounder || target.restingMonths > 0) return state;
-  return {
-    ...state,
-    members: state.members.map((m) =>
-      m.id === memberId
-        ? {
-            ...m,
-            restingMonths: 1,
-            fatigue: clamp(m.fatigue - 30, 0, 100),
-            loyalty: clamp(m.loyalty + 18, 0, 100),
-            monthsWithoutRest: 0,
-          }
-        : m,
-    ),
-    recentLog: [
-      `${target.name}に特別休暇を付与（今月開発離脱／忠誠度+18・疲労回復）`,
-      ...state.recentLog.slice(0, 14),
-    ],
-  };
+  return updateActiveBusiness(
+    {
+      ...state,
+      recentLog: [
+        `【${active.name}】${target.name}に特別休暇を付与（今月開発離脱／忠誠度+18・疲労回復）`,
+        ...state.recentLog.slice(0, 14),
+      ],
+    },
+    (biz) => ({
+      ...biz,
+      members: biz.members.map((m) =>
+        m.id === memberId
+          ? {
+              ...m,
+              restingMonths: 1,
+              fatigue: clamp(m.fatigue - 30, 0, 100),
+              loyalty: clamp(m.loyalty + 18, 0, 100),
+              monthsWithoutRest: 0,
+            }
+          : m,
+      ),
+    }),
+  );
 }
 
-// 改善4: Trade-off loyalty recovery #2 — Salary Raise (burns cash & increases fixed cost -> shortens runway)
 export function giveMemberRaise(state: GameState, memberId: string): GameState {
-  const target = state.members.find((m) => m.id === memberId);
+  const active = getActiveBusiness(state);
+  const target = active.members.find((m) => m.id === memberId);
   if (!target || target.isFounder) return state;
   const upfrontCost = 15;
   const salaryAdd = 6;
   if (state.cash < upfrontCost) return state;
 
-  return {
-    ...state,
-    cash: state.cash - upfrontCost,
-    members: state.members.map((m) =>
-      m.id === memberId
-        ? {
-            ...m,
-            salary: m.salary + salaryAdd,
-            loyalty: clamp(m.loyalty + 22, 0, 100),
-            monthsWithoutRaise: 0,
-          }
-        : m,
-    ),
-    recentLog: [
-      `${target.name}を昇給！（資金-${upfrontCost}万・月給+${salaryAdd}万／忠誠度+22）`,
-      ...state.recentLog.slice(0, 14),
-    ],
-  };
+  return updateActiveBusiness(
+    {
+      ...state,
+      cash: state.cash - upfrontCost,
+      recentLog: [
+        `【${active.name}】${target.name}を昇給！（現金-${upfrontCost}万・月給+${salaryAdd}万／忠誠度+22）`,
+        ...state.recentLog.slice(0, 14),
+      ],
+    },
+    (biz) => ({
+      ...biz,
+      members: biz.members.map((m) =>
+        m.id === memberId
+          ? {
+              ...m,
+              salary: m.salary + salaryAdd,
+              loyalty: clamp(m.loyalty + 22, 0, 100),
+              monthsWithoutRaise: 0,
+            }
+          : m,
+      ),
+    }),
+  );
 }
 
 export function dismissMember(state: GameState, memberId: string): GameState {
-  const target = state.members.find((m) => m.id === memberId);
+  const active = getActiveBusiness(state);
+  const target = active.members.find((m) => m.id === memberId);
   if (!target || target.isFounder) return state;
-  return {
-    ...state,
-    members: state.members.filter((m) => m.id !== memberId),
-    activeProjects: state.activeProjects.map((p) => {
-      const nextAssigned = { ...p.assignedIds };
-      (Object.keys(nextAssigned) as MemberRole[]).forEach((role) => {
-        if (nextAssigned[role] === memberId) delete nextAssigned[role];
-      });
-      return { ...p, assignedIds: nextAssigned };
+  // Prevent emptying a secondary business completely so it always keeps at least 1 member
+  if (!active.isPrimary && active.members.length <= 1) return state;
+
+  return updateActiveBusiness(
+    {
+      ...state,
+      recentLog: [`【${active.name}】${target.name}が退社しました。`, ...state.recentLog.slice(0, 14)],
+    },
+    (biz) => ({
+      ...biz,
+      members: biz.members.filter((m) => m.id !== memberId),
+      activeProjects: biz.activeProjects.map((p) => {
+        const nextAssigned = { ...p.assignedIds };
+        (Object.keys(nextAssigned) as MemberRole[]).forEach((role) => {
+          if (nextAssigned[role] === memberId) delete nextAssigned[role];
+        });
+        return { ...p, assignedIds: nextAssigned };
+      }),
     }),
-    recentLog: [`${target.name}が退社しました。`, ...state.recentLog.slice(0, 14)],
-  };
+  );
 }
 
 export function executePitch(state: GameState, optionId: PitchOption['id']): GameState {
@@ -2075,18 +2899,23 @@ export function buildCarryOverFromState(
   state: GameState,
   existing?: NewGamePlusCarryOver | null,
 ): NewGamePlusCarryOver {
-  const mergedCombos = {
+  const mergedCombos: Partial<Record<CompanyTypeId, Record<string, typeof state.discoveredCombos[string]>>> = {
     ...(existing?.discoveredCombosByType ?? {}),
-    [state.companyType]: {
-      ...(existing?.discoveredCombosByType?.[state.companyType] ?? {}),
-      ...state.discoveredCombos,
-    },
   };
+  for (const biz of state.businesses) {
+    mergedCombos[biz.type] = {
+      ...(mergedCombos[biz.type] ?? {}),
+      ...biz.discoveredCombos,
+    };
+  }
   const mergedAchievements = Array.from(
     new Set([...(existing?.unlockedAchievements ?? []), ...state.achievements]),
   );
   const clearedTypes = Array.from(
-    new Set([...(existing?.clearedTypes ?? []), ...(state.hasCleared ? [state.companyType] : [])]),
+    new Set([
+      ...(existing?.clearedTypes ?? []),
+      ...(state.hasCleared ? state.businesses.map((b) => b.type) : []),
+    ]),
   );
 
   return {
@@ -2104,7 +2933,6 @@ export function applyOfflineTimeCompensation(
   nowMs: number,
   rng: RngFn = Math.random,
 ): GameState {
-  // Decision phase or open modal keeps exact state with clock frozen
   if (state.phase !== 'developing' || state.activeModal !== null) {
     return { ...state, lastSavedAt: nowMs };
   }
@@ -2131,20 +2959,21 @@ export function applyOfflineTimeCompensation(
 
 export function getNextGuideAction(state: GameState): {
   text: string;
-  targetDock: 'plan' | 'team' | 'recruit' | 'finance' | 'menu' | null;
+  targetDock: 'plan' | 'team' | 'recruit' | 'finance' | 'menu' | 'portfolio' | null;
   urgent?: boolean;
 } {
+  const active = getActiveBusiness(state);
   const runway = calculateRunway(state);
-  const maxMembers = getMaxMembers(state);
+  const maxMembers = getMaxMembers(state, active);
   const year = getGameYear(state.month);
-  const lowLoyalty = state.members.find((m) => !m.isFounder && m.loyalty <= 35 && m.restingMonths === 0);
-  const tiredMember = state.members.find((m) => !m.isFounder && m.fatigue >= 72 && m.restingMonths === 0);
+  const lowLoyalty = active.members.find((m) => !m.isFounder && m.loyalty <= 35 && m.restingMonths === 0);
+  const tiredMember = active.members.find((m) => !m.isFounder && m.fatigue >= 72 && m.restingMonths === 0);
 
   if (state.phase === 'developing') {
-    const active = state.activeProjects[0];
+    const proj = active.activeProjects[0] ?? state.businesses.flatMap((b) => b.activeProjects)[0];
     return {
-      text: active
-        ? `開発中「${active.name}」(${Math.round(active.progress)}%) 介入残り${state.devInterventionsLeft}回`
+      text: proj
+        ? `開発中「${proj.name}」(${Math.round(proj.progress)}%) 介入残り${state.devInterventionsLeft}回`
         : '開発進行中！介入ボタンや倍速を活用しよう',
       targetDock: null,
     };
@@ -2160,15 +2989,22 @@ export function getNextGuideAction(state: GameState): {
   }
   if (runway.months !== null && runway.months < 2.5 && state.month >= state.pitchAvailableMonth) {
     return {
-      text: '資金ピンチ！ピッチで調達しよう',
+      text: '現金ピンチ！ピッチで調達しよう',
       targetDock: 'finance',
       urgent: true,
     };
   }
-  if (state.activeProjects.length === 0) {
-    if (state.products.length === 0) {
+  if (canLaunchNewBusiness(state)) {
+    const cost = getNextBusinessLaunchCost(state);
+    return {
+      text: `新規事業を開放できます！（初期投資${cost.toLocaleString()}万・事業一覧へ）`,
+      targetDock: 'portfolio',
+    };
+  }
+  if (!hasAnyQueuedProject(state)) {
+    if (active.products.length === 0 && state.businesses.length === 1) {
       return {
-        text: '10年末IPOを目指し、最初の企画で開発スタート！',
+        text: `${active.name}で最初の企画を決めて開発スタート！`,
         targetDock: 'plan',
       };
     }
@@ -2180,7 +3016,7 @@ export function getNextGuideAction(state: GameState): {
       };
     }
     return {
-      text: `${year}年目の経営判断：今月の企画を決めて開発開始！`,
+      text: `${year}年目の経営判断：${active.name}で企画を決めて開発開始！`,
       targetDock: 'plan',
     };
   }
@@ -2191,9 +3027,9 @@ export function getNextGuideAction(state: GameState): {
       urgent: true,
     };
   }
-  if (state.members.length < Math.min(3, maxMembers) && state.cash >= 220) {
+  if (active.members.length < Math.min(3, maxMembers) && state.cash >= 220) {
     return {
-      text: '仲間を採用して開発力を上げよう！',
+      text: `${active.name}に仲間を採用して開発力を上げよう！`,
       targetDock: 'recruit',
     };
   }
@@ -2227,14 +3063,16 @@ export function importSaveString(raw: string): { ok: true; state: GameState } | 
     }
     const json = new TextDecoder().decode(bytes);
     const parsed = JSON.parse(json) as Partial<GameState>;
+    const hasBusinesses = Array.isArray(parsed.businesses) && parsed.businesses.length > 0;
+    const hasLegacyFields =
+      !!parsed.companyType && !!COMPANY_TYPES[parsed.companyType] && Array.isArray(parsed.members);
+
     if (
       !parsed ||
       typeof parsed !== 'object' ||
-      !parsed.companyType ||
-      !COMPANY_TYPES[parsed.companyType] ||
       typeof parsed.cash !== 'number' ||
       typeof parsed.month !== 'number' ||
-      !Array.isArray(parsed.members)
+      (!hasBusinesses && !hasLegacyFields)
     ) {
       return { ok: false, error: 'セーブデータが破損しているか、必須項目が不足しています。' };
     }

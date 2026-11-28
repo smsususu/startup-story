@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CANDIDATE_POOL, PERSONALITY_META } from '../../game/data/candidates';
-import { COMPANY_TYPES } from '../../game/data/companyTypes';
-import { getAvailableCandidates, getGameYear, getMaxMembers } from '../../game/engine';
+import { COMPANY_TYPES, SOCIAL_INSURANCE_RATE } from '../../game/data/companyTypes';
+import { getActiveBusiness, getAvailableCandidates, getGameYear, getMaxMembers } from '../../game/engine';
 import { GameState, MemberRole } from '../../game/types';
 import { PixelAvatar } from '../PixelAvatar';
 import { ModalFrame } from './ModalFrame';
@@ -13,8 +13,9 @@ interface RecruitModalProps {
 }
 
 export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
+  const activeBiz = getActiveBusiness(state);
   const cfg = COMPANY_TYPES[state.companyType];
-  const maxMembers = getMaxMembers(state);
+  const maxMembers = getMaxMembers(state, activeBiz);
   const isFull = state.members.length >= maxMembers;
   const [roleFilter, setRoleFilter] = useState<'all' | MemberRole>('all');
   const currentYear = getGameYear(state.month);
@@ -27,8 +28,8 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
 
   return (
     <ModalFrame
-      title="メンバー採用"
-      subtitle={`現在 ${state.members.length}/${maxMembers}名 · 手元資金 ${Math.round(state.cash).toLocaleString()}万円`}
+      title={`${activeBiz.name} · 採用`}
+      subtitle={`配属先 ${state.members.length}/${maxMembers}名 · 全社現金 ${Math.round(state.cash).toLocaleString()}万円`}
       headerBg="#0f766e"
       onClose={onClose}
     >
@@ -99,10 +100,15 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-200">
-                  <div className="text-[12px] font-num font-bold text-[#1e1b18] flex flex-wrap gap-x-3 gap-y-0.5">
+                  <div className="text-[12px] font-num font-bold text-[#1e1b18] flex flex-wrap gap-x-2.5 gap-y-0.5">
                     <span>専門力 {c.skill}</span>
                     <span>機動力 {c.speed}</span>
-                    <span>月給 {c.salary}万</span>
+                    <span>
+                      月給 {c.salary}万
+                      <span className="text-[10px] font-sans text-stone-500">
+                        (社保込{Math.round(c.salary * (1 + SOCIAL_INSURANCE_RATE))}万)
+                      </span>
+                    </span>
                   </div>
 
                   <button

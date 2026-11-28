@@ -12,6 +12,8 @@ export type GamePhase = 'decision' | 'developing';
 
 export type ScreenMode = 'title' | 'setup' | 'playing' | 'gameover';
 
+export type ActiveView = 'office' | 'portfolio';
+
 export type ActiveModal =
   | null
   | 'plan'
@@ -198,17 +200,75 @@ export interface DiscoveredCombo {
   lastUsedMonth: number;
 }
 
+export interface BusinessUnit {
+  id: string;
+  type: CompanyTypeId;
+  name: string;
+  isPrimary: boolean;
+  openedMonth: number;
+  customers: number;
+  reputation: number; // 1.0..5.0
+  retentionRate: number;
+  officeLevel: 1 | 2 | 3;
+  overseasUnlocked: boolean;
+  members: Member[];
+  activeProjects: ActiveProject[];
+  products: ReleasedProduct[];
+  discoveredCombos: Record<string, DiscoveredCombo>;
+  adPlanId: string;
+  currentTrendAxisA: string;
+  nextTrendAxisA: string;
+  trendMonthsLeft: number;
+  competitors: Competitor[]; // 2 named rivals for primary business; [] for 2nd-4th businesses (simplified vs whole market)
+  marketShare: number; // 1..88
+  industryNews: string;
+  pendingCompetitorEffect: CompetitorTurnEffect | null;
+  accountsReceivable: number; // 売掛金（翌月入金予定）
+  lastMonthRevenue: number;
+  lastMonthProfit: number;
+  lastMonthCashFlow: number;
+}
+
+export interface BusinessPLRecord {
+  businessId: string;
+  businessName: string;
+  businessType: CompanyTypeId;
+  revenue: number;
+  recurringRevenue: number;
+  productRevenue: number;
+  cogs: number;
+  baseSalaries: number;
+  socialInsurance: number;
+  laborCost: number; // baseSalaries + socialInsurance
+  adCost: number;
+  rent: number;
+  businessProfit: number; // revenue - cogs - laborCost - adCost - rent
+  receivableCollected: number;
+  newReceivable: number;
+  cashChange: number;
+  customers: number;
+  reputation: number;
+  marketShare: number;
+}
+
 export interface MonthlyRecord {
   month: number;
   revenue: number;
   recurringRevenue: number;
   productRevenue: number;
-  salaries: number;
+  salaries: number; // total laborCost (baseSalaries + socialInsurance) for compatibility
+  baseSalaries?: number;
+  socialInsurance?: number;
   rent: number;
   adCost: number;
   cogsAndInventory: number;
-  netProfit: number;
-  burnRate: number; // >0 when burning cash (monthly deficit), 0 when profitable
+  netProfit: number; // 全社営業利益 (PL上の利益)
+  cashChange?: number; // 当月の現金増減（売掛回収・新規売掛反映後）
+  receivableCollected?: number;
+  newReceivable?: number;
+  endingReceivable?: number;
+  businessPLs?: BusinessPLRecord[];
+  burnRate: number; // >0 when cash is burning (monthly cash deficit), 0 when cash-flow positive
   endingCash: number;
   customers: number;
   reputation: number;
@@ -350,6 +410,12 @@ export interface NewGamePlusCarryOver {
 
 export interface GameState {
   version: number;
+  // Multi-Business Unit Architecture (事業制・第1段階)
+  businesses: BusinessUnit[];
+  activeBusinessId: string;
+  activeView: ActiveView;
+  migrationNotice: string | null;
+  // Active-business mirrored fields (synced cleanly by syncActiveBusinessMirrors)
   companyType: CompanyTypeId;
   companyName: string;
   founderName: string;
@@ -359,26 +425,26 @@ export interface GameState {
   devInterventionsLeft: number; // 改善2: max 2 per dev phase
   bugRisk: number; // 0.03..0.65 probability of release bug accident
   speed: GameSpeed;
-  cash: number;
-  customers: number;
-  reputation: number;
-  fame: number;
+  cash: number; // 全社共通の現金（1つの財布）
+  customers: number; // 全社合計顧客数
+  reputation: number; // 全社ブランド評判（事業加重平均）
+  fame: number; // 全社知名度
   retentionRate: number;
-  stage: GameStageId;
+  stage: GameStageId; // 全社ステージ
   officeLevel: 1 | 2 | 3;
   overseasUnlocked: boolean;
-  members: Member[];
-  recruitedIds: string[];
-  activeProjects: ActiveProject[];
-  products: ReleasedProduct[];
-  discoveredCombos: Record<string, DiscoveredCombo>;
-  history: MonthlyRecord[];
+  members: Member[]; // 選択中事業のメンバー
+  recruitedIds: string[]; // 全社で採用済みの候補ID
+  activeProjects: ActiveProject[]; // 選択中事業の進行中企画
+  products: ReleasedProduct[]; // 選択中事業のリリース済みプロダクト
+  discoveredCombos: Record<string, DiscoveredCombo>; // 選択中事業の図鑑
+  history: MonthlyRecord[]; // 全社月次決算（簡易PL＋キャッシュ推移）
   adPlanId: string;
   currentTrendAxisA: string;
   nextTrendAxisA: string;
   trendMonthsLeft: number;
   environment: MacroEnvironment;
-  // 改善3: 2 named rival companies + 100% market share + news ticker
+  // 改善3: 2 named rival companies + 100% market share + news ticker (active business)
   competitors: Competitor[];
   playerMarketShare: number;
   industryNews: string;

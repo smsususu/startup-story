@@ -19,14 +19,33 @@ function darken(hex: string, factor = 0.72): string {
 
 export type CharPose = 'idle' | 'walk' | 'work' | 'rest';
 
+const DEFAULT_APPEARANCE: PixelAppearance = {
+  skin: '#f6d0b1',
+  hair: '#2b2118',
+  hairStyle: 0,
+  shirt: '#2563eb',
+  accent: '#f59e0b',
+  glasses: false,
+  hat: false,
+};
+
 export function getCharacterSprite(
-  appearance: PixelAppearance,
+  rawAppearance: PixelAppearance | undefined,
   pose: CharPose,
   frame: 0 | 1,
   isFounder: boolean,
   facingLeft: boolean,
   tired: boolean,
 ): HTMLCanvasElement {
+  const appearance: PixelAppearance = {
+    skin: rawAppearance?.skin || DEFAULT_APPEARANCE.skin,
+    hair: rawAppearance?.hair || DEFAULT_APPEARANCE.hair,
+    hairStyle: rawAppearance?.hairStyle ?? DEFAULT_APPEARANCE.hairStyle,
+    shirt: rawAppearance?.shirt || DEFAULT_APPEARANCE.shirt,
+    accent: rawAppearance?.accent || DEFAULT_APPEARANCE.accent,
+    glasses: Boolean(rawAppearance?.glasses),
+    hat: Boolean(rawAppearance?.hat),
+  };
   const key = `${appearance.skin}_${appearance.hair}_${appearance.hairStyle}_${appearance.shirt}_${appearance.accent}_${appearance.glasses ? 1 : 0}_${appearance.hat ? 1 : 0}_${pose}_${frame}_${isFounder ? 1 : 0}_${facingLeft ? 1 : 0}_${tired ? 1 : 0}`;
   const cached = spriteCache.get(key);
   if (cached) return cached;

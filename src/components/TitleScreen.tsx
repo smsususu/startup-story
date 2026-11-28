@@ -7,7 +7,13 @@ import { NewGamePlusCarryOver } from '../game/types';
 
 interface TitleScreenProps {
   hasSave: boolean;
-  savedSummary?: { companyName: string; month: number; stage: string; cash: number } | null;
+  savedSummary?: {
+    companyName: string;
+    month: number;
+    stage: string;
+    cash: number;
+    businessCount?: number;
+  } | null;
   carryOver: NewGamePlusCarryOver | null;
   muted: boolean;
   onToggleMute: () => void;
@@ -134,7 +140,11 @@ export function TitleScreen({
           >
             <span className="text-[16px] font-extrabold">続きから再開</span>
             <span className="text-[12px] font-bold text-amber-950 font-num">
-              {savedSummary.companyName} · {savedSummary.month}ヶ月目 · 資金{savedSummary.cash.toLocaleString()}万円
+              {savedSummary.companyName} · {savedSummary.month}ヶ月目
+              {savedSummary.businessCount && savedSummary.businessCount > 1
+                ? ` · ${savedSummary.businessCount}事業`
+                : ''}{' '}
+              · 現金{savedSummary.cash.toLocaleString()}万円
             </span>
           </button>
         )}
@@ -153,7 +163,7 @@ export function TitleScreen({
         </button>
 
         <div className="text-center text-[12px] text-stone-600 pt-0.5">
-          10年目12月末のIPO審査を目指して会社を育てよう · Enterで開始
+          最初の事業から最大4事業へ拡大！10年目12月末のIPO審査を目指そう · Enterで開始
         </div>
       </div>
     </div>

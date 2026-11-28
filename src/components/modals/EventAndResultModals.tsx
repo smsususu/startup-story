@@ -222,18 +222,26 @@ export function MonthlySettlementModal({
   const rec = state.pendingSettlement;
   if (!rec) return null;
   const runway = calculateRunway(state);
-  const cfg = COMPANY_TYPES[state.companyType];
+  const primary = state.businesses.find((b) => b.isPrimary) ?? state.businesses[0];
+  const cfg = COMPANY_TYPES[primary.type];
 
   const shareCompetitors =
     rec.competitorShares && rec.competitorShares.length === 2
       ? rec.competitorShares.map((c) => ({ id: c.id, name: c.name, marketShare: c.share }))
-      : state.competitors.map((c) => ({ id: c.id, name: c.name, marketShare: c.marketShare }));
-  const displayPlayerShare = rec.playerShare ?? state.playerMarketShare;
+      : primary.competitors.map((c) => ({ id: c.id, name: c.name, marketShare: c.marketShare }));
+  const displayPlayerShare = rec.playerShare ?? primary.marketShare;
+
+  const cashChange = rec.cashChange ?? rec.netProfit;
+  const receivableCollected = rec.receivableCollected ?? 0;
+  const newReceivable = rec.newReceivable ?? 0;
+  const baseSalaries = rec.baseSalaries ?? rec.salaries;
+  const socialInsurance = rec.socialInsurance ?? 0;
+  const pls = rec.businessPLs ?? [];
 
   return (
     <ModalFrame
-      title={`${rec.month}ヶ月目 月次決算`}
-      subtitle={`手元資金 ${rec.endingCash.toLocaleString()}万円`}
+      title={`${rec.month}ヶ月目 月次決算（簡易PL）`}
+      subtitle={`月末現金 ${rec.endingCash.toLocaleString()}万円`}
       headerBg="#1e1b18"
       canClose={false}
       footer={
@@ -247,68 +255,155 @@ export function MonthlySettlementModal({
       }
     >
       <div className="flex flex-col gap-3">
-        <div className="pixel-panel p-3 rounded-lg flex flex-col gap-1.5 text-[14px]">
-          <div className="flex justify-between">
-            <span>定常・継続売上</span>
-            <span className="font-num font-bold text-emerald-700">
-              +{rec.recurringRevenue.toLocaleString()}万円
-            </span>
+        {/* Simple P&L (簡易PL) */}
+        <div
+          data-testid="simple-pl-card"
+          className="pixel-panel p-3 rounded-lg flex flex-col gap-2 text-[13px]"
+        >
+          <div className="flex items-center justify-between border-b border-stone-300 pb-1">
+            <span className="font-extrabold text-[14px]">簡易PL（損益計算書）</span>
+            <span className="text-[11px] text-stone-600">全{Math.max(1, pls.length)}事業合計</span>
           </div>
-          <div className="flex justify-between text-stone-600 text-[13px]">
-            <span>（今月リリース初動売上）</span>
-            <span className="font-num font-bold">+{rec.productRevenue.toLocaleString()}万円</span>
+
+          {/* Per-business mini breakdown */}
+          {pls.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              {pls.map((b) => {
+                const bCfg = COMPANY_TYPES[b.businessType];
+                return (
+                  <div
+                    key={b.businessId}
+                    className="p-2 bg-stone-50 border border-stone-300 rounded flex flex-col gap-0.5 text-[12px]"
+                  >
+                    <div className="flex items-center justify-between font-extrabold">
+                      <span style={{ color: bCfg.accentDark }}>{b.businessName}</span>
+                      <span
+                        className={`font-num ${
+                          b.businessProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        事業利益 {b.businessProfit >= 0 ? '+' : ''}
+                        {b.businessProfit.toLocaleString()}万
+                      </span>
+                    </div>
+                    <div className="font-num text-[11px] text-stone-600 flex flex-wrap gap-x-2 gap-y-0.5">
+                      <span>売上 +{b.revenue}</span>
+                      <span>原価 -{b.cogs}</span>
+                      <span>人件費 -{b.laborCost}</span>
+                      <span>広告 -{b.adCost}</span>
+                      <span>家賃 -{b.rent}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Company-wide P&L Summary */}
+          <div className="flex flex-col gap-1 pt-1 border-t border-stone-200">
+            <div className="flex justify-between">
+              <span>全社売上（定常{rec.recurringRevenue}＋初動{rec.productRevenue}）</span>
+              <span className="font-num font-bold text-emerald-700">
+                +{rec.revenue.toLocaleString()}万
+              </span>
+            </div>
+            <div className="flex justify-between text-stone-700">
+              <span>原価（仕入・インフラ費）</span>
+              <span className="font-num font-bold text-red-700">
+                -{rec.cogsAndInventory.toLocaleString()}万
+              </span>
+            </div>
+            <div className="flex justify-between text-stone-700">
+              <span>
+                人件費
+                <span className="text-[11px] text-stone-500 ml-1">
+                  (給与{baseSalaries}＋社保15% {socialInsurance})
+                </span>
+              </span>
+              <span className="font-num font-bold text-red-700">-{rec.salaries.toLocaleString()}万</span>
+            </div>
+            <div className="flex justify-between text-stone-700">
+              <span>広告費 ／ 拠点家賃</span>
+              <span className="font-num font-bold text-red-700">
+                -{rec.adCost}万 ／ -{rec.rent}万
+              </span>
+            </div>
+            <div className="border-t-2 border-[#1e1b18] mt-1 pt-1.5 flex justify-between text-[15px] font-extrabold">
+              <span>今月の全社営業利益</span>
+              <span className={`font-num ${rec.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                {rec.netProfit >= 0 ? '+' : ''}
+                {rec.netProfit.toLocaleString()}万円
+              </span>
+            </div>
           </div>
-          <div className="border-t border-stone-200 my-1" />
-          <div className="flex justify-between">
-            <span>人件費</span>
-            <span className="font-num font-bold text-red-700">-{rec.salaries.toLocaleString()}万円</span>
-          </div>
-          <div className="flex justify-between">
-            <span>オフィス家賃</span>
-            <span className="font-num font-bold text-red-700">-{rec.rent.toLocaleString()}万円</span>
-          </div>
-          <div className="flex justify-between">
-            <span>広告費</span>
-            <span className="font-num font-bold text-red-700">-{rec.adCost.toLocaleString()}万円</span>
-          </div>
-          <div className="flex justify-between">
-            <span>原価・インフラ費</span>
-            <span className="font-num font-bold text-red-700">
-              -{rec.cogsAndInventory.toLocaleString()}万円
-            </span>
-          </div>
-          <div className="border-t-2 border-[#1e1b18] my-1 pt-1.5 flex justify-between text-[16px] font-extrabold">
-            <span>今月の純損益</span>
-            <span className={`font-num ${rec.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
-              {rec.netProfit >= 0 ? '+' : ''}
-              {rec.netProfit.toLocaleString()}万円
-            </span>
+
+          <div className="text-[11px] text-stone-500 leading-snug pt-0.5">
+            ※人件費は給与に会社負担の社会保険料等（+15%）を加えた金額です。
           </div>
         </div>
 
-        {/* Burn Rate, Runway & Customers */}
+        {/* Profit vs Cash Separation Card (利益と現金の違い) */}
+        <div
+          data-testid="profit-vs-cash-card"
+          className="p-3 bg-sky-50 border-2 border-[#1e1b18] rounded-lg flex flex-col gap-1.5 text-[12px]"
+        >
+          <div className="font-extrabold text-[13px] text-sky-950">
+            利益と現金のズレ（キャッシュフロー）
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-center">
+            <div className="p-2 bg-white border border-stone-300 rounded">
+              <div className="text-[11px] text-stone-600">今月の営業利益</div>
+              <div
+                className={`font-num text-[15px] font-extrabold ${
+                  rec.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+                }`}
+              >
+                {rec.netProfit >= 0 ? '+' : ''}
+                {rec.netProfit.toLocaleString()}万
+              </div>
+            </div>
+            <div className="p-2 bg-white border border-sky-500 rounded">
+              <div className="text-[11px] text-sky-900 font-bold">今月の現金増減</div>
+              <div
+                className={`font-num text-[15px] font-extrabold ${
+                  cashChange >= 0 ? 'text-emerald-700' : 'text-red-700'
+                }`}
+              >
+                {cashChange >= 0 ? '+' : ''}
+                {cashChange.toLocaleString()}万
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center justify-between text-stone-700 font-num pt-0.5">
+            <span>先月の売掛回収：+{receivableCollected.toLocaleString()}万</span>
+            <span>翌月入金の売掛：-{newReceivable.toLocaleString()}万</span>
+          </div>
+          <div className="text-[11px] font-bold text-red-800 bg-red-50 border border-red-300 rounded px-2 py-1 leading-snug">
+            ※売掛金は翌月に入金されます。利益が黒字でも手元の現金が0以下になると倒産（黒字倒産）になります。
+          </div>
+        </div>
+
+        {/* Cash Burn Rate, Runway & Company Customers */}
         <div className="grid grid-cols-3 gap-1.5 text-center">
           <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg">
-            <div className="text-[11px] text-stone-600">バーンレート</div>
+            <div className="text-[11px] text-stone-600">現金消費</div>
             <div
               className={`font-num text-[14px] font-bold ${
                 rec.burnRate > 0 ? 'text-red-700' : 'text-emerald-700'
               }`}
             >
-              {rec.burnRate > 0 ? `-${rec.burnRate.toLocaleString()}万` : '黒字(0万)'}
+              {rec.burnRate > 0 ? `-${rec.burnRate.toLocaleString()}万` : '増加(0万)'}
             </div>
           </div>
           <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg">
             <div className="text-[11px] text-stone-600">ランウェイ</div>
             <div className="font-num text-[14px] font-bold">
-              {runway.isProfitable ? '黒字経営' : `${runway.months?.toFixed(1)}ヶ月`}
+              {runway.isProfitable ? '黒字推移' : `${runway.months?.toFixed(1)}ヶ月`}
             </div>
           </div>
           <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg">
-            <div className="text-[11px] text-stone-600 truncate">{cfg.customerLabel}</div>
-            <div className="font-num text-[14px] font-bold">
-              {rec.customers.toLocaleString()}
-            </div>
+            <div className="text-[11px] text-stone-600 truncate">全社顧客</div>
+            <div className="font-num text-[14px] font-bold">{rec.customers.toLocaleString()}</div>
           </div>
         </div>
 
@@ -326,7 +421,9 @@ export function MonthlySettlementModal({
             <div className="font-extrabold text-[#1e1b18]">{rec.competitorHeadline}</div>
             {rec.competitorCustomerImpact && rec.competitorCustomerImpact < 0 && (
               <div className="font-bold text-red-700 mt-1">
-                競合の攻勢により、既存{cfg.customerLabel}が{Math.abs(rec.competitorCustomerImpact).toLocaleString()}{cfg.customerUnit}流出しました。
+                競合の攻勢により、第1事業の既存{cfg.customerLabel}が
+                {Math.abs(rec.competitorCustomerImpact).toLocaleString()}
+                {cfg.customerUnit}流出しました。
               </div>
             )}
           </div>
@@ -560,7 +657,7 @@ export function IpoReviewModal({
         {/* Score Breakdown */}
         <div className="grid grid-cols-3 gap-1.5 text-center">
           <div className="p-2 bg-white border border-stone-300 rounded-lg">
-            <div className="text-[11px] text-stone-600">企業評価額</div>
+            <div className="text-[11px] text-stone-600">全事業評価額</div>
             <div className="font-num text-[14px] font-extrabold text-blue-800">
               {review.valuationScore} / 40
             </div>
@@ -569,14 +666,14 @@ export function IpoReviewModal({
             </div>
           </div>
           <div className="p-2 bg-white border border-stone-300 rounded-lg">
-            <div className="text-[11px] text-stone-600">市場シェア</div>
+            <div className="text-[11px] text-stone-600">全社シェア力</div>
             <div className="font-num text-[14px] font-extrabold text-emerald-800">
               {review.shareScore} / 35
             </div>
             <div className="font-num text-[11px] text-stone-500">{review.marketShare}%</div>
           </div>
           <div className="p-2 bg-white border border-stone-300 rounded-lg">
-            <div className="text-[11px] text-stone-600">顧客評判</div>
+            <div className="text-[11px] text-stone-600">全社ブランド</div>
             <div className="font-num text-[14px] font-extrabold text-amber-700">
               {review.reputationScore} / 25
             </div>
@@ -730,9 +827,13 @@ export function GameOverModal({
   state: GameState;
   onRestart: () => void;
 }) {
+  const lastRec = state.pendingSettlement;
+  const isKurojiTosan = Boolean(lastRec && lastRec.netProfit > 0 && lastRec.endingCash <= 0);
+  const totalProducts = state.businesses.reduce((s, b) => s + b.products.length, 0);
+
   return (
     <ModalFrame
-      title="資金ショート（倒産）"
+      title={isKurojiTosan ? '黒字倒産（現金ショート）' : '現金ショート（倒産）'}
       subtitle={`${state.companyName}・${state.month}ヶ月間の挑戦`}
       headerBg="#991b1b"
       canClose={false}
@@ -748,17 +849,26 @@ export function GameOverModal({
       }
     >
       <div className="flex flex-col gap-3 text-center">
-        <p className="text-[14px] leading-relaxed">
-          手元資金が尽きてしまい、事業継続が困難になりました。しかしこの経験はきっと次の起業に活きるはずです！
-        </p>
+        {isKurojiTosan ? (
+          <div
+            data-testid="kuroji-tosan-notice"
+            className="p-3 bg-red-50 border-2 border-red-600 rounded-lg text-[13px] font-bold text-red-900 leading-relaxed text-left"
+          >
+            今月の営業利益は黒字（+{lastRec!.netProfit.toLocaleString()}万円）でしたが、売掛金の入金前に手元の現金が尽きてしまいました（黒字倒産）。次回は入金サイトと手元現金の余裕を意識して経営しましょう！
+          </div>
+        ) : (
+          <p className="text-[14px] leading-relaxed">
+            手元の現金が尽きてしまい、事業継続が困難になりました。しかしこの経験はきっと次の起業に活きるはずです！
+          </p>
+        )}
         <div className="grid grid-cols-3 gap-2">
           <div className="pixel-panel p-2 rounded-lg">
             <div className="text-[12px] text-stone-600">生存期間</div>
             <div className="font-num text-[15px] font-bold">{state.month}ヶ月</div>
           </div>
           <div className="pixel-panel p-2 rounded-lg">
-            <div className="text-[12px] text-stone-600">リリース数</div>
-            <div className="font-num text-[15px] font-bold">{state.products.length}作</div>
+            <div className="text-[12px] text-stone-600">総リリース数</div>
+            <div className="font-num text-[15px] font-bold">{totalProducts}作</div>
           </div>
           <div className="pixel-panel p-2 rounded-lg">
             <div className="text-[12px] text-stone-600">累計売上</div>

@@ -12,6 +12,53 @@ export const STAGE_YEAR_GATES = {
   expansion: 6, // 6年目以降
 } as const;
 
+export const MAX_BUSINESSES = 4;
+export const BUSINESS_UNLOCK_YEARS = [1, 5, 7, 9] as const; // 第1=1年目, 第2=5年目, 第3=7年目, 第4=9年目
+export const BUSINESS_LAUNCH_COSTS = [0, 600, 1500, 3000] as const; // 2・3・4事業目の初期投資（万円）
+
+export const SOCIAL_INSURANCE_RATE = 0.15; // 会社負担の社会保険料等（給与の+15%）
+
+// 事業ごとの売掛比率（売上のうち翌月入金に回る割合）
+export const RECEIVABLE_RATIOS: Record<CompanyTypeId, number> = {
+  saas: 0.10, // 決済サイト短め（10%翌月入金）
+  food: 0.05, // ほぼ現金回収（5%翌月入金）
+  media: 0.45, // 広告売掛が多く翌月入金が大きい（45%）
+  ec: 0.35, // 仕入先行＆決済入金ズレあり（35%）
+};
+
+export const RECEIVABLE_DESC: Record<CompanyTypeId, string> = {
+  saas: 'カード決済中心で回収は速め（売上の10%が翌月入金）',
+  food: '店舗の即金性が高く現金回収が速い（売上の5%が翌月入金）',
+  media: '広告費の入金が翌月になる割合が高い（売上の45%が翌月入金）',
+  ec: '仕入れ先行＋決済サイトのズレが大きい（売上の35%が翌月入金）',
+};
+
+export const BUSINESS_UNIT_NAMES: Record<CompanyTypeId, string> = {
+  saas: 'アプリ・SaaS事業',
+  food: 'フード事業',
+  media: 'メディア事業',
+  ec: 'EC・ものづくり事業',
+};
+
+export const NEUTRAL_COMPANY_NAMES = [
+  '株式会社ネクストウェーブ',
+  'ミライクラフト株式会社',
+  'スターライト・ホールディングス',
+  '株式会社アスカ・イノベーション',
+  'ソライロ・ベンチャーズ',
+  '株式会社ココロワークス',
+  'フロンティア・ラボ株式会社',
+  '株式会社ハルカゼ',
+];
+
+export function generateNeutralCompanyName(seed?: number): string {
+  const idx =
+    typeof seed === 'number'
+      ? Math.abs(seed) % NEUTRAL_COMPANY_NAMES.length
+      : Math.floor(Math.random() * NEUTRAL_COMPANY_NAMES.length);
+  return NEUTRAL_COMPANY_NAMES[idx];
+}
+
 export const OFFICE_LEVELS = [
   { level: 1 as const, name: 'ワンルーム拠点', maxMembers: 4, rentAdd: 0, requiredFame: 0 },
   { level: 2 as const, name: 'シェアオフィス中規模', maxMembers: 6, rentAdd: 55, requiredFame: 50 },
@@ -85,38 +132,38 @@ export const ANNUAL_UNLOCKS: Record<CompanyTypeId, AnnualUnlockDef[]> = {
     },
     {
       year: 5,
-      id: 'y5_slot2',
-      title: '第2プロダクト開発枠が解禁！',
-      desc: '主力SaaSに加えて2本目のプロダクトを並行開発できるようになりました！複数ラインで市場を席巻しましょう。',
-      effectSummary: '同時開発枠 1枠 → 2枠に拡大',
+      id: 'y5_business_2',
+      title: '第2事業を開放できる！',
+      desc: '複数事業の経営が解禁されました！「事業一覧」から初期投資600万円で新しい事業（別ジャンル）を立ち上げられます。',
+      effectSummary: '保有できる事業数 1 → 2事業に拡大',
     },
     {
       year: 6,
       id: 'y6_overseas',
       title: 'グローバルSaaS展開＆最上位軸が解禁！',
-      desc: '海外チーム向け展開がスタート！全売上に+35%のグローバル補正が付き、「決済基盤 × 海外チーム」も解禁されました。',
+      desc: '海外チーム向け展開がスタート！売上に+35%のグローバル補正が付き、「決済基盤 × 海外チーム」も解禁されました。',
       effectSummary: '海外展開(+35%)＆最上位軸解禁（拡大期ステージ解禁）',
     },
     {
       year: 7,
-      id: 'y7_late_funding',
-      title: '大型調達（シリーズC／プレIPO）＆TV広告解禁！',
-      desc: '機関投資家向けの大型資金調達ラウンドと「テレビCM・交通広告」が解禁されました。上場準備を加速しましょう！',
-      effectSummary: '大型調達枠UP＆テレビCM広告解禁',
+      id: 'y7_business_3',
+      title: '第3事業開放＆大型調達・TV広告解禁！',
+      desc: '3つ目の事業開放（初期投資1,500万円）に加え、機関投資家向けの大型資金調達ラウンドと「テレビCM・交通広告」が解禁されました！',
+      effectSummary: '事業枠 2 → 3事業＆大型調達・TV広告解禁',
     },
     {
       year: 8,
       id: 'y8_ma_unlock',
-      title: '大手IT企業からの買収（M&A）提示が解禁！',
+      title: '大手企業からの買収（M&A）提示が解禁！',
       desc: '業界大手から大型買収オファーが届くようになりました。買収で華麗にイグジットするか、10年末のIPOを狙うかはあなた次第！',
       effectSummary: 'M&A買収オファー発生解禁',
     },
     {
       year: 9,
-      id: 'y9_campaign',
-      title: '全国エンタープライズ大型キャンペーン解禁！',
-      desc: '10年目12月末のIPO審査に向けた総力戦！知名度+60＆全リリース獲得+20%の大型キャンペーンが常時発動します。',
-      effectSummary: '知名度+60＆顧客獲得ブースト(+20%)',
+      id: 'y9_business_4',
+      title: '第4事業開放＆全国大型キャンペーン解禁！',
+      desc: '全4事業のコンプリート開放（初期投資3,000万円）が可能に！さらに知名度+60＆全リリース獲得+20%の大型キャンペーンが発動します。',
+      effectSummary: '事業枠 3 → 4事業＆知名度+60・獲得+20%',
     },
   ],
   food: [
@@ -143,38 +190,38 @@ export const ANNUAL_UNLOCKS: Record<CompanyTypeId, AnnualUnlockDef[]> = {
     },
     {
       year: 5,
-      id: 'y5_slot2',
-      title: '2店舗目・並行メニュー開発枠が解禁！',
-      desc: '多店舗展開スタート！2つの新メニュー・業態を同時に企画・開発できるようになりました。',
-      effectSummary: '同時開発枠 1枠 → 2枠（2店舗並行）',
+      id: 'y5_business_2',
+      title: '第2事業を開放できる！',
+      desc: '複数事業の経営が解禁されました！「事業一覧」から初期投資600万円で新しい事業を立ち上げられます。',
+      effectSummary: '保有できる事業数 1 → 2事業に拡大',
     },
     {
       year: 6,
       id: 'y6_overseas',
       title: '全国・海外フランチャイズ展開が解禁！',
-      desc: '他地域・海外進出が本格化！全売上+35%補正＆「冷凍ミール × フランチャイズ」の最上位軸が解禁されました。',
+      desc: '他地域・海外進出が本格化！売上+35%補正＆「冷凍ミール × フランチャイズ」の最上位軸が解禁されました。',
       effectSummary: '他地域・海外展開(+35%)＆最上位軸解禁（拡大期解禁）',
     },
     {
       year: 7,
-      id: 'y7_late_funding',
-      title: '大型出資ラウンド＆テレビCM広告が解禁！',
-      desc: '全国チェーン化に向けた大型調達枠と「テレビCM・交通広告」が解禁されました。',
-      effectSummary: '大型調達枠UP＆テレビCM広告解禁',
+      id: 'y7_business_3',
+      title: '第3事業開放＆大型調達・TV広告解禁！',
+      desc: '3つ目の事業開放（初期投資1,500万円）に加え、大型資金調達ラウンドと「テレビCM・交通広告」が解禁されました！',
+      effectSummary: '事業枠 2 → 3事業＆大型調達・TV広告解禁',
     },
     {
       year: 8,
       id: 'y8_ma_unlock',
-      title: '外食大手からの買収（M&A）提示が解禁！',
-      desc: '大手フードグループからの大型買収オファーが発生するようになりました。買収を選ぶか、10年末のIPO上場を目指すか決断の時！',
+      title: '大手グループからの買収（M&A）提示が解禁！',
+      desc: '大手企業グループからの大型買収オファーが発生するようになりました。買収を選ぶか、10年末のIPO上場を目指すか決断の時！',
       effectSummary: 'M&A買収オファー発生解禁',
     },
     {
       year: 9,
-      id: 'y9_campaign',
-      title: '全国グルメフェス大規模キャンペーン解禁！',
-      desc: '10年目12月末のIPO審査へ向けた集大成！知名度+60＆来客獲得+20%の大型プロモーションが常時発動します。',
-      effectSummary: '知名度+60＆来客獲得ブースト(+20%)',
+      id: 'y9_business_4',
+      title: '第4事業開放＆全国大型キャンペーン解禁！',
+      desc: '全4事業のコンプリート開放（初期投資3,000万円）が可能に！さらに知名度+60＆顧客獲得+20%の大型プロモーションが発動します。',
+      effectSummary: '事業枠 3 → 4事業＆知名度+60・獲得+20%',
     },
   ],
   media: [
@@ -201,38 +248,38 @@ export const ANNUAL_UNLOCKS: Record<CompanyTypeId, AnnualUnlockDef[]> = {
     },
     {
       year: 5,
-      id: 'y5_slot2',
-      title: '第2チャンネル並行制作枠が解禁！',
-      desc: '2つの企画・番組を同時に制作＆公開できるようになりました！マルチチャンネル戦略で一気にフォロワーを伸ばしましょう。',
-      effectSummary: '同時制作枠 1枠 → 2枠に拡大',
+      id: 'y5_business_2',
+      title: '第2事業を開放できる！',
+      desc: '複数事業の経営が解禁されました！「事業一覧」から初期投資600万円で新しい事業を立ち上げられます。',
+      effectSummary: '保有できる事業数 1 → 2事業に拡大',
     },
     {
       year: 6,
       id: 'y6_overseas',
       title: '海外多言語配信＆最上位軸が解禁！',
-      desc: '字幕・吹替で世界中の視聴者へリーチ！全売上+35%補正＆「生配信番組 × 国際トレンド」が解禁されました。',
+      desc: '字幕・吹替で世界中の視聴者へリーチ！売上+35%補正＆「生配信番組 × 国際トレンド」が解禁されました。',
       effectSummary: '海外多言語展開(+35%)＆最上位軸解禁（拡大期解禁）',
     },
     {
       year: 7,
-      id: 'y7_late_funding',
-      title: '大型出資ラウンド＆テレビCM広告が解禁！',
-      desc: 'IPメディア帝国化に向けた大型調達枠と「テレビCM・交通広告」が解禁されました。',
-      effectSummary: '大型調達枠UP＆テレビCM広告解禁',
+      id: 'y7_business_3',
+      title: '第3事業開放＆大型調達・TV広告解禁！',
+      desc: '3つ目の事業開放（初期投資1,500万円）に加え、大型調達枠と「テレビCM・交通広告」が解禁されました！',
+      effectSummary: '事業枠 2 → 3事業＆大型調達・TV広告解禁',
     },
     {
       year: 8,
       id: 'y8_ma_unlock',
-      title: '大手メディアグループからの買収提示が解禁！',
-      desc: 'メガメディアからの大型買収オファーが発生するようになりました。買収を選ぶか、10年末のIPO上場を狙うか見極めましょう！',
+      title: '大手グループからの買収提示が解禁！',
+      desc: 'メガグループからの大型買収オファーが発生するようになりました。買収を選ぶか、10年末のIPO上場を狙うか見極めましょう！',
       effectSummary: 'M&A買収オファー発生解禁',
     },
     {
       year: 9,
-      id: 'y9_campaign',
-      title: '全国メディア横断・大型特番キャンペーン解禁！',
-      desc: '10年目12月末のIPO審査へラストスパート！知名度+60＆フォロワー獲得+20%の大型キャンペーンが発動します。',
-      effectSummary: '知名度+60＆フォロワー獲得ブースト(+20%)',
+      id: 'y9_business_4',
+      title: '第4事業開放＆全国大型キャンペーン解禁！',
+      desc: '全4事業のコンプリート開放（初期投資3,000万円）が可能に！さらに知名度+60＆顧客獲得+20%の大型キャンペーンが発動します。',
+      effectSummary: '事業枠 3 → 4事業＆知名度+60・獲得+20%',
     },
   ],
   ec: [
@@ -259,38 +306,38 @@ export const ANNUAL_UNLOCKS: Record<CompanyTypeId, AnnualUnlockDef[]> = {
     },
     {
       year: 5,
-      id: 'y5_slot2',
-      title: '第2ブランド並行開発枠が解禁！',
-      desc: '主力商品と並行して2ライン目の新商品を同時開発できるようになりました！品揃えで市場を広げましょう。',
-      effectSummary: '同時開発枠 1枠 → 2枠に拡大',
+      id: 'y5_business_2',
+      title: '第2事業を開放できる！',
+      desc: '複数事業の経営が解禁されました！「事業一覧」から初期投資600万円で新しい事業を立ち上げられます。',
+      effectSummary: '保有できる事業数 1 → 2事業に拡大',
     },
     {
       year: 6,
       id: 'y6_overseas',
       title: '越境EC・海外卸売展開＆最上位軸が解禁！',
-      desc: '海外モール・現地セレクトショップへ進出！全売上+35%補正＆「サステナ雑貨 × 法人卸売」が解禁されました。',
+      desc: '海外モール・現地セレクトショップへ進出！売上+35%補正＆「サステナ雑貨 × 法人卸売」が解禁されました。',
       effectSummary: '越境EC展開(+35%)＆最上位軸解禁（拡大期解禁）',
     },
     {
       year: 7,
-      id: 'y7_late_funding',
-      title: '大型調達ラウンド＆テレビCM広告が解禁！',
-      desc: '全国ブランド化に向けた大型資金調達枠と「テレビCM・交通広告」が解禁されました。',
-      effectSummary: '大型調達枠UP＆テレビCM広告解禁',
+      id: 'y7_business_3',
+      title: '第3事業開放＆大型調達・TV広告解禁！',
+      desc: '3つ目の事業開放（初期投資1,500万円）に加え、大型資金調達枠と「テレビCM・交通広告」が解禁されました！',
+      effectSummary: '事業枠 2 → 3事業＆大型調達・TV広告解禁',
     },
     {
       year: 8,
       id: 'y8_ma_unlock',
-      title: '大手小売・商社からの買収（M&A）提示が解禁！',
+      title: '大手グループからの買収（M&A）提示が解禁！',
       desc: '大手企業グループからの大型買収オファーが発生するようになりました。売却でイグジットするか、10年末IPOへ挑むかはあなた次第！',
       effectSummary: 'M&A買収オファー発生解禁',
     },
     {
       year: 9,
-      id: 'y9_campaign',
-      title: '全国百貨店・大規模ポップアップ祭り解禁！',
-      desc: '10年目12月末のIPO審査へ向けた総仕上げ！知名度+60＆購入者獲得+20%の大型キャンペーンが発動します。',
-      effectSummary: '知名度+60＆購入者獲得ブースト(+20%)',
+      id: 'y9_business_4',
+      title: '第4事業開放＆全国大型キャンペーン解禁！',
+      desc: '全4事業のコンプリート開放（初期投資3,000万円）が可能に！さらに知名度+60＆顧客獲得+20%の大型キャンペーンが発動します。',
+      effectSummary: '事業枠 3 → 4事業＆知名度+60・獲得+20%',
     },
   ],
 };

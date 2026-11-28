@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BottomDock } from './components/BottomDock';
 import { GuideBar } from './components/GuideBar';
 import { OfficeCanvas } from './components/OfficeCanvas';
+import { PortfolioView } from './components/PortfolioView';
 import { SetupScreen } from './components/SetupScreen';
 import { StatusBar } from './components/StatusBar';
 import { TitleScreen } from './components/TitleScreen';
@@ -39,13 +40,18 @@ import {
   closeCurrentModal,
   createInitialGameState,
   dismissMember,
+  dismissMigrationNotice,
   executeExit,
   executePitch,
   giveMemberRaise,
   giveMemberRest,
   hireCandidate,
+  launchNewBusiness,
   migrateGameState,
   resolveEventChoice,
+  selectBusiness,
+  setActiveBusinessAdPlan,
+  setActiveView,
   setGameSpeed,
   skipDevelopmentPhase,
   startProject,
@@ -73,7 +79,9 @@ function loadSavedGame(): GameState | null {
     const raw = localStorage.getItem(SAVE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<GameState>;
-    if (!parsed || !parsed.companyType || !Array.isArray(parsed.members)) return null;
+    const hasBusinesses = Array.isArray(parsed?.businesses) && parsed.businesses.length > 0;
+    const hasLegacy = Boolean(parsed?.companyType && Array.isArray(parsed?.members));
+    if (!parsed || (!hasBusinesses && !hasLegacy)) return null;
     return migrateGameState(parsed);
   } catch {
     return null;
@@ -370,11 +378,33 @@ export default function App() {
 
   const handleSelectAdPlan = (adPlanId: string) => {
     sound.confirm();
-    commitState((prev) => ({
-      ...prev,
-      adPlanId,
-      recentLog: ['広告プランを変更しました。', ...prev.recentLog.slice(0, 14)],
-    }));
+    commitState((prev) => {
+      const updated = setActiveBusinessAdPlan(prev, adPlanId);
+      return {
+        ...updated,
+        recentLog: ['広告プランを変更しました。', ...updated.recentLog.slice(0, 14)],
+      };
+    });
+  };
+
+  const handleOpenPortfolio = () => {
+    sound.click();
+    commitState((prev) => setActiveView(prev, 'portfolio'));
+  };
+
+  const handleSelectBusiness = (businessId: string) => {
+    sound.click();
+    commitState((prev) => selectBusiness(prev, businessId));
+  };
+
+  const handleLaunchBusiness = (type: CompanyTypeId) => {
+    sound.fanfare();
+    commitState((prev) => launchNewBusiness(prev, type));
+  };
+
+  const handleDismissMigrationNotice = () => {
+    sound.click();
+    commitState((prev) => dismissMigrationNotice(prev));
   };
 
   const handleExecutePitch = (optionId: PitchOption['id']) => {
@@ -459,6 +489,7 @@ export default function App() {
           month: game.month,
           stage: game.stage,
           cash: Math.round(game.cash),
+          businessCount: game.businesses.length,
         }
       : null;
 
@@ -499,15 +530,30 @@ export default function App() {
               onToggleMute={handleToggleMute}
             />
 
-            <GuideBar state={game} onOpenModal={handleOpenModal} />
-
-            <OfficeCanvas
+            <GuideBar
               state={game}
-              onCheer={() => sound.click()}
-              onIntervention={handleUseIntervention}
-              onSkipDev={handleSkipDev}
-              onBeginDev={handleBeginDev}
+              onOpenModal={handleOpenModal}
+              onOpenPortfolio={handleOpenPortfolio}
             />
+
+            {game.activeView === 'portfolio' ? (
+              <PortfolioView
+                state={game}
+                onSelectBusiness={handleSelectBusiness}
+                onLaunchBusiness={handleLaunchBusiness}
+              />
+            ) : (
+              <OfficeCanvas
+                state={game}
+                onCheer={() => sound.click()}
+                onIntervention={handleUseIntervention}
+                onSkipDev={handleSkipDev}
+                onBeginDev={handleBeginDev}
+                onOpenPortfolio={handleOpenPortfolio}
+                onSelectBusiness={handleSelectBusiness}
+                onDismissMigrationNotice={handleDismissMigrationNotice}
+              />
+            )}
 
             <BottomDock state={game} onOpenModal={handleOpenModal} />
 

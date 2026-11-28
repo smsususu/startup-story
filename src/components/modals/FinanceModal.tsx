@@ -5,9 +5,11 @@ import {
   calculateMoMGrowthRate,
   calculateRunway,
   calculateValuation,
+  getActiveBusiness,
   getMilestoneProgressPct,
   getMonthlyFixedCost,
   getPitchOptions,
+  getTotalAccountsReceivable,
   isAdPlanUnlocked,
 } from '../../game/engine';
 import { GameState } from '../../game/types';
@@ -26,12 +28,14 @@ export function FinanceModal({
   onSelectAdPlan,
   onExecutePitch,
 }: FinanceModalProps) {
+  const activeBiz = getActiveBusiness(state);
   const cfg = COMPANY_TYPES[state.companyType];
   const fixed = getMonthlyFixedCost(state);
   const runway = calculateRunway(state);
   const valuation = calculateValuation(state);
   const momGrowth = calculateMoMGrowthRate(state);
   const milestonePct = getMilestoneProgressPct(state);
+  const totalAR = getTotalAccountsReceivable(state);
   const canPitch = state.month >= state.pitchAvailableMonth;
   const pitchOptions = getPitchOptions(state);
   const officeInfo = OFFICE_LEVELS.find((o) => o.level === state.officeLevel) ?? OFFICE_LEVELS[0];
@@ -39,38 +43,40 @@ export function FinanceModal({
 
   return (
     <ModalFrame
-      title="広告・資金調達・経営状況"
-      subtitle={`現在ステージ：${stageInfo.name} · 評価額 ${valuation.toLocaleString()}万円`}
+      title="全社財務・広告・資金調達"
+      subtitle={`全社ステージ：${stageInfo.name} · 全社評価額 ${valuation.toLocaleString()}万円`}
       headerBg="#b45309"
       onClose={onClose}
     >
       <div className="flex flex-col gap-4">
         {/* Financial Snapshot */}
         <section className="pixel-panel p-3 rounded-lg flex flex-col gap-2">
-          <h3 className="text-[14px] font-extrabold">月次キャッシュフロー＆バーンレート</h3>
+          <h3 className="text-[14px] font-extrabold">全社キャッシュフロー＆固定費</h3>
           <div className="grid grid-cols-2 gap-2 text-[13px]">
             <div className="bg-stone-50 border border-stone-200 rounded p-2">
-              <div className="text-[12px] text-stone-600">手元資金</div>
+              <div className="text-[12px] text-stone-600">全社現金（手元）</div>
               <div className="font-num text-[16px] font-bold">{Math.round(state.cash).toLocaleString()}万円</div>
             </div>
+            <div className="bg-sky-50 border border-sky-300 rounded p-2">
+              <div className="text-[12px] text-sky-900">売掛金（翌月入金）</div>
+              <div className="font-num text-[15px] font-bold text-sky-950">
+                +{totalAR.toLocaleString()}万円
+              </div>
+            </div>
             <div className="bg-stone-50 border border-stone-200 rounded p-2">
-              <div className="text-[12px] text-stone-600">月次バーンレート</div>
+              <div className="text-[12px] text-stone-600">現金ランウェイ</div>
               <div
                 className={`font-num text-[15px] font-bold ${
                   runway.isProfitable ? 'text-emerald-700' : 'text-red-700'
                 }`}
               >
-                {runway.isProfitable ? '黒字（0万/月）' : `-${runway.netBurn.toLocaleString()}万/月`}
+                {runway.isProfitable
+                  ? '黒字推移'
+                  : `あと${runway.months?.toFixed(1)}ヶ月 (-${runway.netBurn}万/月)`}
               </div>
             </div>
             <div className="bg-stone-50 border border-stone-200 rounded p-2">
-              <div className="text-[12px] text-stone-600">ランウェイ</div>
-              <div className="font-num text-[15px] font-bold">
-                {runway.isProfitable ? '黒字経営' : `あと${runway.months?.toFixed(1)}ヶ月`}
-              </div>
-            </div>
-            <div className="bg-stone-50 border border-stone-200 rounded p-2">
-              <div className="text-[12px] text-stone-600">前月比売上成長率</div>
+              <div className="text-[12px] text-stone-600">全社前月比成長率</div>
               <div
                 className={`font-num text-[15px] font-bold ${
                   momGrowth !== null && momGrowth >= 0 ? 'text-emerald-700' : 'text-stone-700'
@@ -80,19 +86,24 @@ export function FinanceModal({
               </div>
             </div>
           </div>
-          <div className="text-[12px] text-stone-700 grid grid-cols-3 gap-1 pt-1 border-t border-stone-200 font-num">
-            <span>人件費 {fixed.salaries}万</span>
-            <span>家賃 {fixed.rent}万</span>
-            <span>広告費 {fixed.adCost}万</span>
+          <div className="text-[12px] text-stone-700 flex flex-col gap-0.5 pt-1 border-t border-stone-200 font-num">
+            <div>
+              全社人件費 <strong>{fixed.salaries}万</strong>（給与{fixed.baseSalaries}万＋社保15% {fixed.socialInsurance}万）
+            </div>
+            <div className="flex items-center gap-3">
+              <span>全社家賃 {fixed.rent}万</span>
+              <span>全社広告費 {fixed.adCost}万</span>
+              <span>固定費計 {fixed.total}万/月</span>
+            </div>
           </div>
           <div className="text-[12px] text-stone-600">
-            拠点：{officeInfo.name} · {cfg.retentionLabel} {state.retentionRate}% · 目標：{stageInfo.goalHint}
+            操作中：{activeBiz.name}（{officeInfo.name} · {cfg.retentionLabel} {state.retentionRate}%）
           </div>
         </section>
 
-        {/* Ad Plan Selector */}
+        {/* Ad Plan Selector (Per active business) */}
         <section className="flex flex-col gap-2">
-          <h3 className="text-[14px] font-extrabold">広告プラン設定（毎月自動出稿）</h3>
+          <h3 className="text-[14px] font-extrabold">「{activeBiz.name}」の広告プラン設定</h3>
           {AD_PLANS.map((plan) => {
             const locked = !isAdPlanUnlocked(state, plan.id);
             const active = state.adPlanId === plan.id;
@@ -134,7 +145,7 @@ export function FinanceModal({
         {/* Fundraising / Pitch Section */}
         <section className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
-            <h3 className="text-[14px] font-extrabold">ピッチ（投資家からの資金調達）</h3>
+            <h3 className="text-[14px] font-extrabold">全社ピッチ（投資家からの資金調達）</h3>
             <span className="font-num text-[12px] font-bold text-stone-600">
               調達回数：{state.fundingRound}回
             </span>
@@ -163,7 +174,7 @@ export function FinanceModal({
           {canPitch ? (
             <div className="flex flex-col gap-2">
               <div className="text-[12px] text-stone-700">
-                現在の算定評価額：<strong className="font-num text-[14px]">{valuation.toLocaleString()}万円</strong>（顧客数・成長率・シェア・評判から算定）
+                全事業合計の算定評価額：<strong className="font-num text-[14px]">{valuation.toLocaleString()}万円</strong>
               </div>
               {pitchOptions
                 .filter((o) => o.id !== 'skip')
