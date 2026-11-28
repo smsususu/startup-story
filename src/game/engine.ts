@@ -54,6 +54,7 @@ import {
   ReleasedProduct,
   StockLotLevel,
   ApprovalQueueItem,
+  BankLoan,
   DirectorMonthlyReport,
   DirectorPolicy,
 } from './types';
@@ -65,8 +66,31 @@ import {
   getBusinessMaturityStatus,
   isBusinessDelegatedActive,
 } from './directors';
+import {
+  BankUnderwritingSummary,
+  ECONOMY_CYCLE_META,
+  advanceEconomyCycle,
+  calculateEquityDilution,
+  calculateMonthlyLoanService,
+  createInitialEconomyCycle,
+  decayBusinessProductsFreshness,
+  getBankLoanUnderwriting,
+  getBusinessFreshness,
+  getCandidateHiringTier,
+  getComboCurrentFreshness,
+  getEconomyNewsHeadline,
+  getEquityControlStatus,
+  getEquityIpoDelta,
+  getFreshnessRevenueMult,
+  getMemberEffectiveMultiplier,
+  getMonthlyLoanObligationPreview,
+  getOnboardingConfig,
+  getProductFreshnessValue,
+  getTotalDebt,
+  sanitizeEconomyCycle,
+} from './realism';
 
-export const SAVE_VERSION = 5;
+export const SAVE_VERSION = 6;
 export const SAVE_STORAGE_KEY = 'startup_ichidaiki_save_v1';
 export const NGPLUS_STORAGE_KEY = 'startup_ichidaiki_ngplus_v1';
 
@@ -454,6 +478,29 @@ function sanitizeBusinessUnit(rawBiz: Partial<BusinessUnit>, idx: number, year: 
             : getInitialLoyaltyForPersonality(m.personality ?? 'steady', !!m.isFounder),
         monthsWithoutRest: typeof m.monthsWithoutRest === 'number' ? m.monthsWithoutRest : 0,
         monthsWithoutRaise: typeof m.monthsWithoutRaise === 'number' ? m.monthsWithoutRaise : 0,
+        hiringTier:
+          m.hiringTier === 'standard' || m.hiringTier === 'veteran'
+            ? m.hiringTier
+            : m.isFounder
+              ? undefined
+              : getCandidateHiringTier(m),
+        onboardingMonthsLeft:
+          typeof m.onboardingMonthsLeft === 'number' && !m.isFounder
+            ? Math.max(0, Math.round(m.onboardingMonthsLeft))
+            : 0,
+        onboardingTotalMonths:
+          typeof m.onboardingTotalMonths === 'number' && !m.isFounder
+            ? Math.max(0, Math.round(m.onboardingTotalMonths))
+            : 0,
+      }))
+    : [];
+
+  const sanitizedProducts: ReleasedProduct[] = Array.isArray(rawBiz.products)
+    ? rawBiz.products.map((p) => ({
+        ...p,
+        freshness: getProductFreshnessValue(p),
+        lastRefreshedMonth:
+          typeof p.lastRefreshedMonth === 'number' ? p.lastRefreshedMonth : p.releaseMonth,
       }))
     : [];
 
@@ -475,7 +522,7 @@ function sanitizeBusinessUnit(rawBiz: Partial<BusinessUnit>, idx: number, year: 
     overseasUnlocked: Boolean(rawBiz.overseasUnlocked || year >= 6),
     members,
     activeProjects: Array.isArray(rawBiz.activeProjects) ? rawBiz.activeProjects : [],
-    products: Array.isArray(rawBiz.products) ? rawBiz.products : [],
+    products: sanitizedProducts,
     discoveredCombos: rawBiz.discoveredCombos ?? {},
     adPlanId: rawBiz.adPlanId ?? 'none',
     currentTrendAxisA: cfg.axisA.some((a) => a.id === rawBiz.currentTrendAxisA)
@@ -706,6 +753,15 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     recentLog: Array.isArray(raw.recentLog) ? raw.recentLog : [],
     approvalQueue: Array.isArray(raw.approvalQueue) ? raw.approvalQueue : [],
     lastApprovalOutcome: raw.lastApprovalOutcome ?? null,
+    bankLoans: Array.isArray(raw.bankLoans)
+      ? raw.bankLoans.filter((l) => l && typeof l.remainingPrincipal === 'number' && l.remainingPrincipal > 0)
+      : [],
+    founderEquityPct:
+      typeof raw.founderEquityPct === 'number' && !Number.isNaN(raw.founderEquityPct)
+        ? clamp(Math.round(raw.founderEquityPct * 10) / 10, 5, 100)
+        : 100,
+    economyCycle: sanitizeEconomyCycle(raw.economyCycle),
+    ipoControlOutcome: raw.ipoControlOutcome ?? null,
   };
 
   return syncActiveBusinessMirrors(migrated);
@@ -867,6 +923,10 @@ export function createInitialGameState(
     ],
     approvalQueue: [],
     lastApprovalOutcome: null,
+    bankLoans: [],
+    founderEquityPct: 100,
+    economyCycle: createInitialEconomyCycle(),
+    ipoControlOutcome: null,
   };
 
   return applyFameUnlocks(syncActiveBusinessMirrors(state));
@@ -979,11 +1039,14 @@ export function getMonthlyFixedCost(state: GameState): {
 
 export function estimateBusinessRecurringRevenue(
   biz: BusinessUnit,
-  state: Pick<GameState, 'environment'>,
+  state: Pick<GameState, 'environment'> & Partial<Pick<GameState, 'economyCycle'>>,
 ): number {
   if (biz.products.length === 0 && biz.customers === 0) return 0;
   const cfg = COMPANY_TYPES[biz.type];
   const env = state.environment;
+  const ecoPhase = state.economyCycle?.phase ?? 'normal';
+  const ecoRevMult = ECONOMY_CYCLE_META[ecoPhase].revenueMult;
+  const freshnessMult = getFreshnessRevenueMult(getBusinessFreshness(biz));
   const overseasMult = biz.overseasUnlocked ? 1.35 : 1.0;
   const repMult = 0.72 + (biz.reputation / 5) * 0.56;
   const retFactor = biz.retentionRate / 100;
@@ -1009,7 +1072,7 @@ export function estimateBusinessRecurringRevenue(
     rev = biz.customers * avgPrice * (0.35 + retFactor * 0.7) * repMult;
   }
 
-  return Math.round(rev * env.revenueMult * overseasMult);
+  return Math.round(rev * env.revenueMult * ecoRevMult * freshnessMult * overseasMult);
 }
 
 export function estimateRecurringMonthlyRevenue(state: GameState): number {
@@ -1070,8 +1133,9 @@ export function calculateRunway(state: GameState): {
     totalCashIn += arCollect + immediateCash;
   }
 
-  const estimatedNetProfit = totalEstRev - totalEstCogs - fixed.total;
-  const estimatedCashFlow = totalCashIn - totalEstCogs - fixed.total;
+  const loanObl = getMonthlyLoanObligationPreview(state.bankLoans ?? []);
+  const estimatedNetProfit = totalEstRev - totalEstCogs - fixed.total - loanObl.monthlyInterest;
+  const estimatedCashFlow = totalCashIn - totalEstCogs - fixed.total - loanObl.totalCashOut;
 
   // Runway is strictly cash-based!
   if (estimatedCashFlow >= 0) {
@@ -1164,7 +1228,8 @@ export function calculateValuation(state: GameState): number {
   const totalBase = sumBizBase + state.fame * 12;
   const repMult = 0.7 + (state.reputation / 5) * 0.6;
   const growthMult = 1 + growthRate * 0.5;
-  const raw = totalBase * stageMult * repMult * growthMult * state.valuationPenalty;
+  const ecoValMult = ECONOMY_CYCLE_META[state.economyCycle?.phase ?? 'normal'].valuationMult;
+  const raw = totalBase * stageMult * repMult * growthMult * ecoValMult * state.valuationPenalty;
   return Math.max(500, Math.round(raw / 50) * 50);
 }
 
@@ -1172,6 +1237,8 @@ export interface PitchOption {
   id: 'skip' | 'small' | 'medium' | 'large';
   label: string;
   amount: number;
+  dilutionPct: number;
+  equityAfterPct: number;
   milestone: FundingMilestone | null;
   desc: string;
 }
@@ -1180,6 +1247,7 @@ export function getPitchOptions(state: GameState): PitchOption[] {
   const val = calculateValuation(state);
   const year = getGameYear(state.month);
   const isLateRoundUnlocked = year >= 7;
+  const currentEquity = state.founderEquityPct ?? 100;
   const roundNames = [
     'プレシード',
     'シード',
@@ -1196,6 +1264,10 @@ export function getPitchOptions(state: GameState): PitchOption[] {
   const medAmt = Math.max(400, Math.round((val * 0.22 * lateBonus) / 10) * 10);
   const largeAmt = Math.max(700, Math.round((val * 0.34 * lateBonus) / 10) * 10);
 
+  const smallDil = calculateEquityDilution(currentEquity, smallAmt, val);
+  const medDil = calculateEquityDilution(currentEquity, medAmt, val);
+  const largeDil = calculateEquityDilution(currentEquity, largeAmt, val);
+
   const baseCust = Math.max(180, state.customers);
   const baseRev = Math.max(120, estimateRecurringMonthlyRevenue(state));
 
@@ -1204,13 +1276,17 @@ export function getPitchOptions(state: GameState): PitchOption[] {
       id: 'skip',
       label: '今回は調達しない',
       amount: 0,
+      dilutionPct: 0,
+      equityAfterPct: currentEquity,
       milestone: null,
-      desc: '自己資金で堅実に経営。マイルストーンの縛りなしで進みます。',
+      desc: '自己資金で堅実に経営。株式も薄まらずマイルストーンの縛りなしで進みます。',
     },
     {
       id: 'small',
       label: `控えめ調達（+${smallAmt.toLocaleString()}万円）`,
       amount: smallAmt,
+      dilutionPct: smallDil.dilutionPct,
+      equityAfterPct: smallDil.nextEquityPct,
       milestone: {
         description: `6ヶ月以内に全社顧客数${Math.round(baseCust * 1.4).toLocaleString()}突破`,
         targetType: 'customers',
@@ -1219,12 +1295,14 @@ export function getPitchOptions(state: GameState): PitchOption[] {
         rewardFame: 22,
         roundName,
       },
-      desc: '無理のない成長目標で安全にランウェイを延長します。',
+      desc: '希薄化を抑えつつ無理のない成長目標で安全にランウェイを延長します。',
     },
     {
       id: 'medium',
       label: `${isLateRoundUnlocked ? '大型成長' : '標準'}調達（+${medAmt.toLocaleString()}万円）`,
       amount: medAmt,
+      dilutionPct: medDil.dilutionPct,
+      equityAfterPct: medDil.nextEquityPct,
       milestone: {
         description: `6ヶ月以内に全社月商${Math.round(baseRev * 1.65 + 140).toLocaleString()}万円を達成`,
         targetType: 'revenue',
@@ -1239,6 +1317,8 @@ export function getPitchOptions(state: GameState): PitchOption[] {
       id: 'large',
       label: `${isLateRoundUnlocked ? 'プレIPO特大' : '大型'}調達（+${largeAmt.toLocaleString()}万円）`,
       amount: largeAmt,
+      dilutionPct: largeDil.dilutionPct,
+      equityAfterPct: largeDil.nextEquityPct,
       milestone: {
         description: `6ヶ月以内に全社月商${Math.round(baseRev * 2.15 + 280).toLocaleString()}万円を達成`,
         targetType: 'revenue',
@@ -1249,13 +1329,71 @@ export function getPitchOptions(state: GameState): PitchOption[] {
       },
       desc: isLateRoundUnlocked
         ? '7年目解禁の大型ラウンド！巨額資金で多角化＆10年末IPOへ勝負をかけます。'
-        : '巨額の軍資金を獲得！ただし投資家の期待も高く未達時は次回評価減。',
+        : '巨額の軍資金を獲得！ただし株式希薄化が大きく未達時は次回評価減。',
     },
   ];
 }
 
+export function getCompanyBankUnderwriting(state: GameState): BankUnderwritingSummary {
+  return getBankLoanUnderwriting(state, estimateRecurringMonthlyRevenue(state));
+}
+
+export function requestBankLoanApproval(state: GameState, offerId: string): GameState {
+  const uw = getCompanyBankUnderwriting(state);
+  const offer = uw.offers.find((o) => o.id === offerId);
+  if (!offer || !offer.eligible) return state;
+
+  const alreadyQueued = state.approvalQueue.some(
+    (item) =>
+      item.kind === 'bank_loan' &&
+      item.options.some((opt) => opt.bankLoanOffer?.id === offerId),
+  );
+  if (alreadyQueued) return state;
+
+  const ratePct = (offer.annualRate * 100).toFixed(1);
+  const item: ApprovalQueueItem = {
+    id: `bank_loan_${offer.tier}_m${state.month}_${state.approvalQueue.length + 1}`,
+    kind: 'bank_loan',
+    title: `【銀行融資】${offer.lenderName}「${offer.label}」（${offer.amount.toLocaleString()}万円）`,
+    description: `金利 年${ratePct}%・返済期間 ${offer.termMonths}ヶ月（毎月の元本返済 約${offer.monthlyPrincipal}万＋初月利息 約${offer.firstMonthInterest}万）。株式の希薄化は一切ありません。`,
+    costAmount: offer.amount,
+    urgency: 'normal',
+    createdMonth: state.month,
+    reasonBadge: '銀行融資・株式希薄化なし',
+    options: [
+      {
+        id: `approve_loan_${offer.tier}`,
+        label: `融資を実行する（現金+${offer.amount.toLocaleString()}万）`,
+        hint: `借入残高+${offer.amount.toLocaleString()}万 / 毎月返済 約${offer.monthlyPrincipal + offer.firstMonthInterest}万 / 持株比率維持`,
+        bankLoanOffer: offer,
+        outcomeText: `${offer.lenderName}から${offer.amount.toLocaleString()}万円の融資が着金しました！株式は一切薄まらず（持株比率 ${state.founderEquityPct.toFixed(1)}%維持）、来月から利息と元本返済が始まります。`,
+      },
+      {
+        id: `reject_loan_${offer.tier}`,
+        label: '融資申込を取り下げる',
+        hint: '借入なし / 利息負担なし',
+        outcomeText: '今回の銀行融資は見送り、自己資金ベースで経営を続けます。',
+      },
+    ],
+  };
+
+  return {
+    ...state,
+    approvalQueue: [item, ...state.approvalQueue].slice(0, 6),
+    recentLog: [
+      `【融資起案】${offer.lenderName}（${offer.amount.toLocaleString()}万・年${ratePct}%）を決裁キューへ送りました。`,
+      ...state.recentLog.slice(0, 15),
+    ],
+  };
+}
+
 export function getRepetitionDecay(state: GameState, axisAId: string, axisBId: string, biz?: BusinessUnit): number {
   const target = biz ?? getActiveBusiness(state);
+  // Selecting a stale existing combo (< 75% freshness) is treated as a Renewal and waives repetition penalty!
+  const comboFreshness = getComboCurrentFreshness(target, axisAId, axisBId);
+  if (comboFreshness !== null && comboFreshness < 75) {
+    return 1.0;
+  }
   const recent = target.products.slice(-4);
   const key = getComboKey(axisAId, axisBId);
   let repeats = 0;
@@ -1290,6 +1428,7 @@ export function startProject(
 
   const autoName = generateAutoProductName(active.type, params.axisAId, params.axisBId);
   const finalName = params.name.trim() || autoName;
+  const isRenewal = getComboCurrentFreshness(active, params.axisAId, params.axisBId) !== null;
 
   const lot: StockLotLevel = params.stockLot ?? 'standard';
   let upfrontCost = 0;
@@ -1312,6 +1451,7 @@ export function startProject(
     midEventTriggered: false,
     startedMonth: state.month,
     deathMarch: !!params.deathMarch,
+    isRenewal,
   };
 
   const assignedSet = new Set(Object.values(params.assignedIds).filter(Boolean));
@@ -1337,7 +1477,9 @@ export function startProject(
       recentLog: [
         params.deathMarch
           ? `【${active.name}】「${finalName}」をデスマーチ体制で企画！（品質UP・忠誠度低下注意）`
-          : `【${active.name}】「${finalName}」を企画しました！`,
+          : isRenewal
+            ? `【${active.name}】「${finalName}」をリニューアル企画！（完了時に鮮度100%へ回復）`
+            : `【${active.name}】「${finalName}」を企画しました！`,
         ...state.recentLog.slice(0, 14),
       ],
     },
@@ -1588,6 +1730,7 @@ export function completeProjectRelease(
   }
 
   const campaignMult = state.majorCampaignActive ? 1.2 : 1.0;
+  const ecoMeta = ECONOMY_CYCLE_META[state.economyCycle?.phase ?? 'normal'];
   const baseDemand =
     (65 + quality * 1.4 + appeal * 1.3 + state.fame * 0.6) *
     synergyMult *
@@ -1597,6 +1740,7 @@ export function completeProjectRelease(
     sellerBonus *
     buzzMult *
     state.environment.customerMult *
+    ecoMeta.customerMult *
     overseasMult *
     campaignMult;
 
@@ -1634,17 +1778,18 @@ export function completeProjectRelease(
   }
 
   const unitPrice = axisA.basePrice * axisB.basePrice;
+  const revMacroMult = state.environment.revenueMult * ecoMeta.revenueMult;
   let initialRevenue = 0;
   if (targetBiz.type === 'saas') {
-    initialRevenue = Math.round(newCustomers * unitPrice * 1.15 * state.environment.revenueMult);
+    initialRevenue = Math.round(newCustomers * unitPrice * 1.15 * revMacroMult);
   } else if (targetBiz.type === 'food') {
-    initialRevenue = Math.round(newCustomers * unitPrice * 1.85 * state.environment.revenueMult);
+    initialRevenue = Math.round(newCustomers * unitPrice * 1.85 * revMacroMult);
   } else if (targetBiz.type === 'media') {
-    initialRevenue = Math.round(newCustomers * unitPrice * 1.45 * state.environment.revenueMult);
+    initialRevenue = Math.round(newCustomers * unitPrice * 1.45 * revMacroMult);
   } else {
     initialRevenue = Math.max(
       10,
-      Math.round(newCustomers * unitPrice * 1.65 * state.environment.revenueMult) - inventoryLoss,
+      Math.round(newCustomers * unitPrice * 1.65 * revMacroMult) - inventoryLoss,
     );
   }
 
@@ -1685,6 +1830,9 @@ export function completeProjectRelease(
     stolenCustomers: stolenCustomers > 0 ? stolenCustomers : undefined,
     reviews,
     inventoryLoss: inventoryLoss > 0 ? inventoryLoss : undefined,
+    freshness: 100,
+    lastRefreshedMonth: state.month,
+    isRenewal: !!project.isRenewal,
   };
 
   const comboKey = getComboKey(project.axisAId, project.axisBId);
@@ -1764,16 +1912,32 @@ export function completeProjectRelease(
       ],
     },
     targetBiz.id,
-    (biz) => ({
-      ...biz,
-      customers: biz.customers + newCustomers,
-      reputation: newRep,
-      retentionRate: newRetention,
-      members: updatedMembers,
-      activeProjects: biz.activeProjects.filter((p) => p.id !== project.id),
-      products: [...biz.products, released],
-      discoveredCombos: updatedCombos,
-    }),
+    (biz) => {
+      // Refresh freshness on matching combo (renewal -> 100%) or mildly revitalize lineup on new release (+12%)
+      const refreshedPrev = biz.products.map((p) => {
+        const sameCombo = getComboKey(p.axisAId, p.axisBId) === comboKey;
+        if (sameCombo) {
+          return { ...p, freshness: 100, lastRefreshedMonth: state.month };
+        }
+        if (!project.isRenewal) {
+          return {
+            ...p,
+            freshness: Math.min(100, getProductFreshnessValue(p) + 12),
+          };
+        }
+        return p;
+      });
+      return {
+        ...biz,
+        customers: biz.customers + newCustomers,
+        reputation: newRep,
+        retentionRate: newRetention,
+        members: updatedMembers,
+        activeProjects: biz.activeProjects.filter((p) => p.id !== project.id),
+        products: [...refreshedPrev, released],
+        discoveredCombos: updatedCombos,
+      };
+    },
   );
 
   nextState = applyFameUnlocks(nextState);
@@ -1830,17 +1994,25 @@ export function evaluateIpoReview(state: GameState): IpoReviewResult {
   const valuationScore = clamp(Math.round((valuation / valuationTarget) * 40), 0, 40);
   const shareScore = clamp(Math.round((effectiveShare / 35) * 35), 0, 35);
   const reputationScore = clamp(Math.round(((state.reputation - 2.0) / 2.5) * 25), 0, 25);
-  const totalScore = clamp(valuationScore + shareScore + reputationScore, 0, 100);
+
+  const founderEquityPct = state.founderEquityPct ?? 100;
+  const equityScoreDelta = getEquityIpoDelta(founderEquityPct);
+  const controlStatus = getEquityControlStatus(founderEquityPct).status;
+  const totalScore = clamp(valuationScore + shareScore + reputationScore + equityScoreDelta, 0, 100);
 
   const grade: 'S' | 'A' | 'B' | 'C' =
     totalScore >= 85 ? 'S' : totalScore >= 65 ? 'A' : totalScore >= 45 ? 'B' : 'C';
   const ipoApproved = totalScore >= 65;
 
   const summaryComment = ipoApproved
-    ? grade === 'S'
-      ? `全${state.businesses.length}事業の圧巻の企業価値とブランド評判！証券取引所の全審査員が絶賛し、歴史的なIPO上場が承認されました！`
-      : `10年間の着実な事業成長が高く評価され、念願の新規株式上場（IPO）が正式に承認されました！`
-    : '上場基準（総合65点）まであと一歩届きませんでした…大手からの買収提示を受け入れるか、このまま未上場で継続経営してさらなる成長を目指しましょう！';
+    ? controlStatus === 'minority'
+      ? `上場審査は通過しましたが、創業者の持株比率が${founderEquityPct.toFixed(1)}%（34%未満）まで低下しており、外部株主・取締役会主導の「経営権委譲型IPO」となります。`
+      : grade === 'S'
+        ? `全${state.businesses.length}事業の圧巻の企業価値と創業者持株比率${founderEquityPct.toFixed(1)}%の安定経営！全審査員絶賛のオーナーIPO上場が承認されました！`
+        : `10年間の着実な事業成長と資本政策が評価され、念願の新規株式上場（IPO）が正式に承認されました！`
+    : controlStatus === 'minority'
+      ? `持株比率の大幅低下（${founderEquityPct.toFixed(1)}%・減点${equityScoreDelta}）も響き上場基準（65点）に届きませんでした。買収提示か継続経営を選びましょう。`
+      : '上場基準（総合65点）まであと一歩届きませんでした…大手からの買収提示を受け入れるか、このまま未上場で継続経営してさらなる成長を目指しましょう！';
 
   return {
     valuation,
@@ -1854,6 +2026,9 @@ export function evaluateIpoReview(state: GameState): IpoReviewResult {
     grade,
     ipoApproved,
     summaryComment,
+    founderEquityPct,
+    equityScoreDelta,
+    controlStatus,
   };
 }
 
@@ -2119,17 +2294,19 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
       Math.round(biz.customers * (1 - churnRate * 0.35) + organicGrowth - rivalBaseDrain),
     );
 
-    // Members monthly fatigue & loyalty update
+    // Members monthly fatigue, loyalty & onboarding countdown update
     const updatedMembers = biz.members.map((m) => {
       if (m.isFounder) {
         return { ...m, fatigue: clamp(m.fatigue - 6, 0, 75), loyalty: 100 };
       }
+      const nextOnboardingLeft = Math.max(0, (m.onboardingMonthsLeft ?? 0) - 1);
       if (m.restingMonths > 0) {
         return {
           ...m,
           restingMonths: m.restingMonths - 1,
           fatigue: clamp(m.fatigue - 45, 0, 100),
           monthsWithoutRest: 0,
+          onboardingMonthsLeft: nextOnboardingLeft,
         };
       }
       const nextNoRest = m.monthsWithoutRest + 1;
@@ -2145,8 +2322,12 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
         loyalty: clamp(m.loyalty + loyaltyDelta, 0, 100),
         monthsWithoutRest: nextNoRest,
         monthsWithoutRaise: nextNoRaise,
+        onboardingMonthsLeft: nextOnboardingLeft,
       };
     });
+
+    // Gentle product freshness decay (grace period 4 months, floor 35%)
+    const decayedProducts = decayBusinessProductsFreshness(biz.products, state.month);
 
     // Trend rotation per business
     let currentTrendAxisA = biz.currentTrendAxisA;
@@ -2208,6 +2389,7 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
       ...biz,
       customers: retainedCustomers,
       members: updatedMembers,
+      products: decayedProducts,
       competitors: nextCompetitors,
       marketShare: nextMarketShare,
       industryNews: nextHeadline,
@@ -2222,9 +2404,21 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     });
   }
 
-  const endingCash = Math.round(state.cash + totalEndMonthCashDelta);
-  const burnRate = Math.max(0, -totalMonthlyCashChange);
-  let fame = state.fame + totalAdFame + (totalOperatingProfit > 0 ? 3 : 0);
+  // Bank loan monthly service: interest IS a P&L expense; principal repayment is cash-only (NOT an expense)
+  const loanSvc = calculateMonthlyLoanService(state.bankLoans ?? []);
+  const netProfitAfterInterest = totalOperatingProfit - loanSvc.totalInterest;
+  const totalMonthlyCashChangeAfterLoans =
+    totalMonthlyCashChange - loanSvc.totalInterest - loanSvc.totalPrincipal;
+  const endingCash = Math.round(
+    state.cash + totalEndMonthCashDelta - loanSvc.totalInterest - loanSvc.totalPrincipal,
+  );
+  const endingDebt = getTotalDebt({ bankLoans: loanSvc.nextLoans });
+  const burnRate = Math.max(0, -totalMonthlyCashChangeAfterLoans);
+  let fame = state.fame + totalAdFame + (netProfitAfterInterest > 0 ? 3 : 0);
+
+  for (const lenderName of loanSvc.paidOffNames) {
+    logs.unshift(`【完済】${lenderName}からの借入を完済しました！`);
+  }
 
   const totalCustomersAfter = nextBusinesses.reduce((s, b) => s + b.customers, 0);
   const totalWeight = nextBusinesses.reduce((s, b) => s + Math.max(100, b.customers), 0);
@@ -2269,8 +2463,8 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     rent: totalRent,
     adCost: totalAdCost,
     cogsAndInventory: totalCogs,
-    netProfit: totalOperatingProfit,
-    cashChange: totalMonthlyCashChange,
+    netProfit: netProfitAfterInterest,
+    cashChange: totalMonthlyCashChangeAfterLoans,
     receivableCollected: totalReceivableCollected,
     newReceivable: totalNewReceivable,
     endingReceivable: totalNewReceivable,
@@ -2286,6 +2480,10 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     competitorHeadline: primaryHeadline || activeBizAfter.industryNews,
     competitorCustomerImpact: primaryCustomerImpact,
     directorReports,
+    loanInterest: loanSvc.totalInterest,
+    loanPrincipalRepayment: loanSvc.totalPrincipal,
+    endingDebt,
+    economyPhase: state.economyCycle?.phase ?? 'normal',
   };
 
   // Check funding milestone
@@ -2314,7 +2512,7 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     }
   }
 
-  // Rotate macro environment
+  // Rotate macro environment & advance multi-year economy cycle
   let environment = { ...state.environment, monthsRemaining: state.environment.monthsRemaining - 1 };
   if (environment.monthsRemaining <= 0) {
     const nextEnv = MACRO_ENVIRONMENTS[Math.floor(rng() * MACRO_ENVIRONMENTS.length)];
@@ -2324,19 +2522,34 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     }
   }
 
+  const ecoAdv = advanceEconomyCycle(state.economyCycle ?? createInitialEconomyCycle(), rng);
+  const nextEconomyCycle = ecoAdv.nextCycle;
+  if (ecoAdv.changed || ecoAdv.enteredForecastWindow) {
+    const ecoNews = getEconomyNewsHeadline(nextEconomyCycle, ecoAdv.changed);
+    logs.unshift(ecoNews);
+    for (let i = 0; i < nextBusinesses.length; i++) {
+      nextBusinesses[i] = {
+        ...nextBusinesses[i],
+        industryNews: `${ecoNews} ／ ${nextBusinesses[i].industryNews}`,
+      };
+    }
+  }
+
   const nextMonth = state.month + 1;
   const newHistory = [...state.history, record];
   const queue: ActiveModal[] = [...state.eventQueue];
 
   // Bankruptcy check STRICTLY on cash <= 0 (including 黒字倒産 when netProfit > 0!)
   if (endingCash <= 0) {
-    const kuroji = totalOperatingProfit > 0;
+    const kuroji = netProfitAfterInterest > 0;
     return syncActiveBusinessMirrors({
       ...state,
       phase: 'decision',
       monthElapsedSec: 0,
       cash: endingCash,
       fame,
+      bankLoans: loanSvc.nextLoans,
+      economyCycle: nextEconomyCycle,
       businesses: nextBusinesses,
       history: newHistory,
       pendingSettlement: record,
@@ -2344,7 +2557,7 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
       eventQueue: [],
       recentLog: [
         kuroji
-          ? '黒字倒産！利益はプラスでしたが、売掛金回収前に手元の現金が尽きてしまいました…'
+          ? '黒字倒産！利益はプラスでしたが、売掛金回収や借入返済の前に手元の現金が尽きてしまいました…'
           : '現金が尽きてしまいました…倒産（ゲームオーバー）',
         ...logs,
       ].slice(0, 16),
@@ -2481,6 +2694,8 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     businesses: nextBusinesses,
     history: newHistory,
     environment,
+    bankLoans: loanSvc.nextLoans,
+    economyCycle: nextEconomyCycle,
     activeMilestone,
     valuationPenalty,
     pitchAvailableMonth,
@@ -2492,7 +2707,7 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     pendingIpoReview,
     pendingEvent,
     totalRevenueAccum: state.totalRevenueAccum + totalRecurringRevenue,
-    consecutiveProfitMonths: totalOperatingProfit > 0 ? state.consecutiveProfitMonths + 1 : 0,
+    consecutiveProfitMonths: netProfitAfterInterest > 0 ? state.consecutiveProfitMonths + 1 : 0,
     activeModal: state.activeModal ?? 'settlement',
     eventQueue: state.activeModal ? [...queue, 'settlement'] : queue,
     recentLog: [primaryHeadline || activeBizAfter.industryNews, ...logs].slice(0, 16),
@@ -2565,14 +2780,16 @@ export function advanceSimulation(
           const pm = PERSONALITY_META[m.personality];
           const fatigueFactor = m.fatigue >= 80 ? 0.55 : m.fatigue >= 55 ? 0.78 : 1.0;
           const loyaltyFactor = m.loyalty <= 30 ? 0.78 : 1.0;
-          return sum + m.speed * pm.speedBonus * fatigueFactor * loyaltyFactor;
+          const onboardFactor = getMemberEffectiveMultiplier(m);
+          return sum + m.speed * pm.speedBonus * fatigueFactor * loyaltyFactor * onboardFactor;
         }, 0) / Math.max(1, team.length);
 
       const avgSkill =
         team.reduce((sum, m) => {
           const pm = PERSONALITY_META[m.personality];
           const fatigueFactor = m.fatigue >= 80 ? 0.65 : m.fatigue >= 55 ? 0.85 : 1.0;
-          return sum + m.skill * pm.qualityBonus * fatigueFactor;
+          const onboardFactor = getMemberEffectiveMultiplier(m);
+          return sum + m.skill * pm.qualityBonus * fatigueFactor * onboardFactor;
         }, 0) / Math.max(1, team.length);
 
       const crunchBoost = proj.deathMarch ? 1.25 : 1.0;
@@ -2864,6 +3081,9 @@ export function hireCandidate(state: GameState, candidateId: string): GameState 
   if (!tmpl) return state;
   if (state.cash < tmpl.hiringFee) return state;
 
+  const hiringTier = getCandidateHiringTier(tmpl);
+  const onboardCfg = getOnboardingConfig(hiringTier);
+
   const newMember: Member = {
     ...tmpl,
     level: 1,
@@ -2873,6 +3093,9 @@ export function hireCandidate(state: GameState, candidateId: string): GameState 
     monthsWithoutRest: 0,
     monthsWithoutRaise: 0,
     restingMonths: 0,
+    hiringTier,
+    onboardingMonthsLeft: onboardCfg.months,
+    onboardingTotalMonths: onboardCfg.months,
   };
 
   const nextState = updateActiveBusiness(
@@ -2881,7 +3104,7 @@ export function hireCandidate(state: GameState, candidateId: string): GameState 
       cash: state.cash - tmpl.hiringFee,
       recruitedIds: [...state.recruitedIds, candidateId],
       recentLog: [
-        `【${active.name}】${tmpl.name}（${COMPANY_TYPES[active.type].roleNames[tmpl.role]}・忠誠度${newMember.loyalty}）を採用しました！`,
+        `【${active.name}】${tmpl.name}（${onboardCfg.badge}・${onboardCfg.shortDesc}・紹介費${tmpl.hiringFee}万）を採用しました！`,
         ...state.recentLog.slice(0, 14),
       ],
     },
@@ -3156,7 +3379,27 @@ export function resolveApprovalItem(
   let cash = state.cash;
   let fame = state.fame;
   let majorCampaignActive = state.majorCampaignActive;
+  let bankLoans = [...(state.bankLoans ?? [])];
   const deltas: string[] = [];
+
+  if (option.bankLoanOffer) {
+    const offer = option.bankLoanOffer;
+    const newLoan: BankLoan = {
+      id: `loan_${state.month}_${offer.tier}_${bankLoans.length + 1}`,
+      lenderName: offer.lenderName,
+      principal: offer.amount,
+      remainingPrincipal: offer.amount,
+      annualRate: offer.annualRate,
+      termMonths: offer.termMonths,
+      remainingMonths: offer.termMonths,
+      monthlyPrincipal: offer.monthlyPrincipal,
+      startedMonth: state.month,
+    };
+    bankLoans = [...bankLoans, newLoan];
+    cash = Math.round(cash + offer.amount);
+    deltas.push(`全社現金 +${offer.amount.toLocaleString()}万円`);
+    deltas.push(`借入残高 +${offer.amount.toLocaleString()}万円（持株 ${(state.founderEquityPct ?? 100).toFixed(1)}%維持）`);
+  }
 
   if (option.cashDelta) {
     cash = Math.max(0, Math.round(cash + option.cashDelta));
@@ -3243,6 +3486,7 @@ export function resolveApprovalItem(
     cash,
     fame,
     majorCampaignActive,
+    bankLoans,
     businesses: nextBusinesses,
     approvalQueue: state.approvalQueue.filter((i) => i.id !== itemId),
     lastApprovalOutcome: {
@@ -3269,19 +3513,20 @@ export function executePitch(state: GameState, optionId: PitchOption['id']): Gam
     return closeCurrentModal({
       ...state,
       pitchAvailableMonth: state.month + 6,
-      recentLog: ['今回の資金調達は見送りました。', ...state.recentLog.slice(0, 14)],
+      recentLog: ['今回の資金調達は見送りました（持株比率維持）。', ...state.recentLog.slice(0, 14)],
     });
   }
 
   let nextState: GameState = {
     ...state,
     cash: state.cash + option.amount,
+    founderEquityPct: option.equityAfterPct,
     fundingRound: state.fundingRound + 1,
     activeMilestone: option.milestone,
     pitchAvailableMonth: state.month + 6,
     fame: state.fame + 10,
     recentLog: [
-      `【資金調達】${option.amount.toLocaleString()}万円を調達！目標：${option.milestone?.description}`,
+      `【VC調達】${option.amount.toLocaleString()}万円を調達！（持株比率 ${(state.founderEquityPct ?? 100).toFixed(1)}%→${option.equityAfterPct.toFixed(1)}%）目標：${option.milestone?.description}`,
       ...state.recentLog.slice(0, 14),
     ],
   };
@@ -3293,11 +3538,16 @@ export function executePitch(state: GameState, optionId: PitchOption['id']): Gam
 export function executeExit(state: GameState, exitType: 'ipo' | 'ma'): GameState {
   const val = calculateValuation(state);
   const bonusCash = exitType === 'ipo' ? Math.round(val * 0.25) : Math.round(val * 0.4);
+  const equity = state.founderEquityPct ?? 100;
+  const ipoControlOutcome: GameState['ipoControlOutcome'] =
+    exitType === 'ma' ? 'ma_exit' : equity < 34 ? 'board_led_ipo' : 'owner_ipo';
+
   let nextState: GameState = {
     ...state,
     stage: 'exit',
     hasCleared: true,
     exitType,
+    ipoControlOutcome,
     fastModeUnlocked: true,
     fastModeEnabled: true,
     activeModal: 'exit_offer',
@@ -3307,7 +3557,9 @@ export function executeExit(state: GameState, exitType: 'ipo' | 'ma'): GameState
     fame: state.fame + 120,
     recentLog: [
       exitType === 'ipo'
-        ? `🎉 念願のIPO（新規株式上場）を達成！高速モード（約22秒）が解禁されました！`
+        ? ipoControlOutcome === 'board_led_ipo'
+          ? `🎉 取締役会主導でのIPO上場が成立（創業者持株${equity.toFixed(1)}%）！高速モード解禁！`
+          : `🎉 念願のオーナーIPO（新規株式上場・持株${equity.toFixed(1)}%）を達成！高速モード解禁！`
         : `🎉 大手企業による買収（M&A）が成立！高速モード（約22秒）が解禁されました！`,
       ...state.recentLog.slice(0, 14),
     ],

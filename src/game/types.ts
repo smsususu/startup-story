@@ -64,13 +64,49 @@ export interface DirectorMonthlyReport {
   budgetShortageNote: string | null;
   minorEventHandled: string | null;
   loyaltyWarning: string | null;
+  freshnessAlert?: string | null;
   summaryLines: string[];
+}
+
+export type EconomyPhase = 'boom' | 'normal' | 'recession';
+
+export interface EconomyCycleState {
+  phase: EconomyPhase;
+  monthsRemaining: number;
+  nextPhase: EconomyPhase;
+}
+
+export interface BankLoan {
+  id: string;
+  lenderName: string;
+  principal: number; // 万円
+  remainingPrincipal: number; // 万円
+  annualRate: number; // e.g. 0.036 = 3.6%
+  termMonths: number;
+  remainingMonths: number;
+  monthlyPrincipal: number; // 万円/月
+  startedMonth: number;
+}
+
+export interface BankLoanOffer {
+  id: string;
+  tier: 'small' | 'standard' | 'large';
+  lenderName: string;
+  label: string;
+  amount: number; // 万円
+  annualRate: number; // e.g. 0.036
+  termMonths: number;
+  monthlyPrincipal: number; // 万円/月
+  firstMonthInterest: number; // 万円/月
+  eligible: boolean;
+  rejectReason?: string;
 }
 
 export type ApprovalItemKind =
   | 'large_investment'
   | 'company_crisis'
-  | 'director_loyalty_crisis';
+  | 'director_loyalty_crisis'
+  | 'bank_loan';
 
 export interface ApprovalOption {
   id: string;
@@ -85,6 +121,7 @@ export interface ApprovalOption {
   majorCampaignBoost?: boolean;
   directorLeave?: boolean;
   salaryRaise?: number;
+  bankLoanOffer?: BankLoanOffer;
   outcomeText: string;
 }
 
@@ -172,6 +209,9 @@ export interface Member {
   appearance: PixelAppearance;
   restingMonths: number; // >0 if on paid/special leave
   isFounder?: boolean;
+  hiringTier?: 'standard' | 'veteran';
+  onboardingMonthsLeft?: number;
+  onboardingTotalMonths?: number;
 }
 
 export interface CandidateTemplate {
@@ -240,6 +280,7 @@ export interface ActiveProject {
   midEventTriggered: boolean;
   startedMonth: number;
   deathMarch?: boolean; // Optional accelerated crunch mode costing loyalty & fatigue
+  isRenewal?: boolean; // Existing combo selected -> refreshes freshness to 100%
 }
 
 export interface ReleasedProduct {
@@ -265,6 +306,9 @@ export interface ReleasedProduct {
   stolenCustomers?: number;
   reviews: { author: string; stars: number; text: string }[];
   inventoryLoss?: number;
+  freshness?: number; // 0..100 (100% fresh, gentle decay after grace period)
+  lastRefreshedMonth?: number;
+  isRenewal?: boolean;
 }
 
 export interface DiscoveredCombo {
@@ -362,6 +406,10 @@ export interface MonthlyRecord {
   competitorHeadline?: string;
   competitorCustomerImpact?: number;
   directorReports?: DirectorMonthlyReport[];
+  loanInterest?: number; // 支払利息（PL上の費用）
+  loanPrincipalRepayment?: number; // 借入元本返済（費用ではなく現金減）
+  endingDebt?: number; // 月末借入残高
+  economyPhase?: EconomyPhase;
 }
 
 export interface FundingMilestone {
@@ -470,6 +518,9 @@ export interface IpoReviewResult {
   grade: 'S' | 'A' | 'B' | 'C';
   ipoApproved: boolean;
   summaryComment: string;
+  founderEquityPct?: number;
+  equityScoreDelta?: number;
+  controlStatus?: 'majority' | 'veto' | 'minority';
 }
 
 export interface AdPlan {
@@ -567,4 +618,9 @@ export interface GameState {
   // 決裁キュー（重要事項のみ起案）
   approvalQueue: ApprovalQueueItem[];
   lastApprovalOutcome: ApprovalOutcomeNotice | null;
+  // リアルな経営の簡略化（銀行融資・持株比率・景気サイクル）
+  bankLoans: BankLoan[];
+  founderEquityPct: number; // 創業者持株比率 (0..100%)
+  economyCycle: EconomyCycleState;
+  ipoControlOutcome?: 'owner_ipo' | 'board_led_ipo' | 'ma_exit' | null;
 }

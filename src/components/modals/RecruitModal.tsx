@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CANDIDATE_POOL, PERSONALITY_META } from '../../game/data/candidates';
 import { COMPANY_TYPES, SOCIAL_INSURANCE_RATE } from '../../game/data/companyTypes';
 import { getActiveBusiness, getAvailableCandidates, getGameYear, getMaxMembers } from '../../game/engine';
+import { getCandidateHiringTier, getOnboardingConfig } from '../../game/realism';
 import { GameState, MemberRole } from '../../game/types';
 import { PixelAvatar } from '../PixelAvatar';
 import { ModalFrame } from './ModalFrame';
@@ -39,6 +40,10 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
             オフィスが満員です！知名度を上げてオフィスを拡張する（知名度60／260）と枠が増えます。
           </div>
         )}
+
+        <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg text-[11px] text-stone-700 leading-snug">
+          ※採用時は<strong>紹介料・求人費</strong>がかかり、入社直後は育成期間（通常採用：2ヶ月・能力70%／即戦力：1ヶ月・能力85%）を経て100%戦力化します。
+        </div>
 
         {currentYear < 2 && lockedSpecialistCount > 0 && (
           <div className="p-2.5 bg-sky-50 border border-sky-400 rounded-lg text-[12px] font-bold text-sky-950">
@@ -79,6 +84,8 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
           {available.map((c) => {
             const pMeta = PERSONALITY_META[c.personality];
             const canAfford = state.cash >= c.hiringFee;
+            const tier = getCandidateHiringTier(c);
+            const obCfg = getOnboardingConfig(tier);
             return (
               <div key={c.id} className="pixel-panel p-3 rounded-lg flex flex-col gap-2">
                 <div className="flex items-start gap-2.5">
@@ -92,8 +99,20 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
                         {cfg.roleNames[c.role]}
                       </span>
                     </div>
-                    <div className="text-[12px] text-stone-600 font-bold">
-                      性格：{pMeta.label}（{pMeta.desc}）
+                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                      <span
+                        data-testid={`candidate-tier-${tier}`}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold border ${
+                          tier === 'veteran'
+                            ? 'bg-indigo-100 text-indigo-950 border-indigo-400'
+                            : 'bg-stone-100 text-stone-800 border-stone-400'
+                        }`}
+                      >
+                        {obCfg.badge} · {obCfg.months}ヶ月(発揮{Math.round(obCfg.mult * 100)}%)
+                      </span>
+                      <span className="text-[11px] text-stone-600 font-bold">
+                        性格：{pMeta.label}
+                      </span>
                     </div>
                     <div className="text-[12px] text-stone-700 mt-0.5">{c.bio}</div>
                   </div>
@@ -113,12 +132,13 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
 
                   <button
                     type="button"
+                    data-testid={`hire-btn-${c.id}`}
                     disabled={isFull || !canAfford}
                     onClick={() => onHire(c.id)}
-                    aria-label={`${c.name}を採用する（採用費${c.hiringFee}万円）`}
-                    className="pixel-btn min-h-[40px] px-3 bg-teal-600 hover:bg-teal-500 text-white rounded-md text-[13px] font-extrabold shrink-0"
+                    aria-label={`${c.name}を採用する（紹介・求人費${c.hiringFee}万円）`}
+                    className="pixel-btn min-h-[40px] px-3 bg-teal-600 hover:bg-teal-500 text-white rounded-md text-[12px] font-extrabold shrink-0"
                   >
-                    採用（{c.hiringFee}万）
+                    採用(紹介費{c.hiringFee}万)
                   </button>
                 </div>
               </div>

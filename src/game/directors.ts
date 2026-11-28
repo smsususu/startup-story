@@ -21,6 +21,12 @@ import {
   PersonalityId,
   StockLotLevel,
 } from './types';
+import {
+  getBusinessFreshness,
+  getCandidateHiringTier,
+  getComboCurrentFreshness,
+  getOnboardingConfig,
+} from './realism';
 
 export type RngFn = () => number;
 
@@ -423,8 +429,9 @@ export function executeDirectorAutoManagement(
 
   const summaryLines: string[] = [];
   const shortageNotes: string[] = [];
+  const bizFreshness = getBusinessFreshness(biz);
 
-  // 1. Choose Axis A x Axis B combo according to director style, policy & judgment
+  // 1. Choose Axis A x Axis B combo according to director style, policy, judgment & product freshness
   const candidates: {
     aId: string;
     bId: string;
@@ -432,6 +439,7 @@ export function executeDirectorAutoManagement(
     bLabel: string;
     score: number;
     reason: string;
+    isRenewal: boolean;
   }[] = [];
 
   const judgmentFactor = stats ? stats.judgment / 100 : 0.55;
@@ -443,8 +451,16 @@ export function executeDirectorAutoManagement(
       const syn = evaluateSynergy(biz.type, a.id, b.id);
       const synScore = syn === 'god' ? 40 : syn === 'good' ? 24 : syn === 'normal' ? 10 : -18;
       const isTrend = a.id === biz.currentTrendAxisA;
-      const repeatPenalty =
-        discovered && state.month - discovered.lastUsedMonth <= 2 ? -24 : discovered ? -4 : 0;
+      const comboFreshness = getComboCurrentFreshness(biz, a.id, b.id);
+      const isRenewal = comboFreshness !== null;
+      const isStaleRenewal = isRenewal && comboFreshness < 68;
+      const repeatPenalty = isStaleRenewal
+        ? 0
+        : discovered && state.month - discovered.lastUsedMonth <= 2
+          ? -24
+          : discovered
+            ? -4
+            : 0;
 
       // Director's judgment determines how accurately they sense synergy even for undiscovered combos
       const perceivedSyn = discovered ? synScore : synScore * (0.35 + judgmentFactor * 0.65);
@@ -452,7 +468,12 @@ export function executeDirectorAutoManagement(
       let score = perceivedSyn + repeatPenalty + rng() * (14 - judgmentFactor * 8);
       let reason = `「${a.label}×${b.label}」を選定`;
 
-      if (stats?.styleId === 'trend_hunter') {
+      if (isStaleRenewal && (bizFreshness < 70 || comboFreshness < 58)) {
+        const renewBonus =
+          discovered && (discovered.synergy === 'god' || discovered.synergy === 'good') ? 28 : 16;
+        score += renewBonus;
+        reason = `鮮度低下（${comboFreshness}%）を検知し「${a.label}×${b.label}」をリニューアルして100%へ回復`;
+      } else if (stats?.styleId === 'trend_hunter') {
         if (isTrend) {
           score += 30;
           reason = `流行「${a.label}」を捉えた「${a.label}×${b.label}」で勝負`;
@@ -485,6 +506,7 @@ export function executeDirectorAutoManagement(
         bLabel: b.label,
         score,
         reason,
+        isRenewal,
       });
     }
   }
@@ -497,6 +519,7 @@ export function executeDirectorAutoManagement(
     bLabel: availB[0].label,
     score: 0,
     reason: `「${availA[0].label}×${availB[0].label}」を企画`,
+    isRenewal: getComboCurrentFreshness(biz, availA[0].id, availB[0].id) !== null,
   };
 
   // EC Stock Lot Deposit strictly capped by remainingBudget
@@ -548,6 +571,8 @@ export function executeDirectorAutoManagement(
       // Pick best value within budget
       affordablePool.sort((a, b) => b.skill + b.speed - (a.skill + a.speed));
       const chosen = affordablePool[0];
+      const hiringTier = getCandidateHiringTier(chosen);
+      const onboardCfg = getOnboardingConfig(hiringTier);
       const newMember: Member = {
         id: chosen.id,
         name: chosen.name,
@@ -566,13 +591,18 @@ export function executeDirectorAutoManagement(
         bio: chosen.bio,
         appearance: chosen.appearance,
         restingMonths: 0,
+        hiringTier,
+        onboardingMonthsLeft: onboardCfg.months,
+        onboardingTotalMonths: onboardCfg.months,
       };
       nextMembers = [...nextMembers, newMember];
       hiredCandidateId = chosen.id;
       hiredMemberName = chosen.name;
       remainingBudget -= chosen.hiringFee;
       totalSpent += chosen.hiringFee;
-      summaryLines.push(`採用：${chosen.name}（採用費${chosen.hiringFee}万）を予算内で採用。`);
+      summaryLines.push(
+        `採用：${chosen.name}（${onboardCfg.badge}・採用費${chosen.hiringFee}万）を予算内で採用。`,
+      );
     } else if (pool.length > 0 && policyMeta.wantsHire) {
       shortageNotes.push(`採用見送り（予算残${remainingBudget}万では採用費不足）`);
     }
@@ -643,6 +673,7 @@ export function executeDirectorAutoManagement(
     midEventTriggered: true, // Delegated business minor events handled by director instead of popping modal
     startedMonth: state.month,
     deathMarch: false,
+    isRenewal: picked.isRenewal,
   };
 
   summaryLines.unshift(`企画：「${projectName}」を起案（${picked.reason}）。`);
@@ -692,6 +723,18 @@ export function executeDirectorAutoManagement(
       ? `要注意：${directorMember.name}部長の忠誠度が${directorMember.loyalty}に低下中！引き抜き・独立のリスクが高まっています。`
       : null;
 
+  const freshnessAlert =
+    bizFreshness < 65
+      ? `プロダクト鮮度${bizFreshness}%に低下を検知。${
+          picked.isRenewal
+            ? 'リニューアル企画で鮮度100%へ回復を図ります。'
+            : '新作投入でラインナップ鮮度の刷新を進めます。'
+        }`
+      : null;
+  if (freshnessAlert) {
+    summaryLines.push(`鮮度対応：${freshnessAlert}`);
+  }
+
   const report: DirectorMonthlyReport = {
     month: state.month,
     businessId: biz.id,
@@ -708,6 +751,7 @@ export function executeDirectorAutoManagement(
     budgetShortageNote,
     minorEventHandled,
     loyaltyWarning,
+    freshnessAlert,
     summaryLines,
   };
 

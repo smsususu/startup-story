@@ -9,6 +9,7 @@ import {
   calculateValuation,
   getPitchOptions,
 } from '../../game/engine';
+import { ECONOMY_CYCLE_META, getEquityControlStatus } from '../../game/realism';
 import { EventChoice, GameState } from '../../game/types';
 import { ModalFrame } from './ModalFrame';
 import { MarketShareBar, QuarterlyChartSvg } from './MenuModal';
@@ -140,6 +141,14 @@ export function ReleaseResultModal({
               {getSynergyLabel(rel.synergy)}
             </span>
           </div>
+          {rel.isRenewal && (
+            <div
+              data-testid="release-renewal-banner"
+              className="text-[13px] font-extrabold text-emerald-950 bg-emerald-100 border-2 border-emerald-600 rounded px-2.5 py-1.5"
+            >
+              リニューアル完了！この組み合わせの鮮度が100%へ回復し、継続売上の落ち込みがリセットされました！
+            </div>
+          )}
           {rel.wasTrend && (
             <div className="text-[13px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-400 rounded px-2.5 py-1.5">
               流行キャッチ！今期のトレンド追い風ボーナス獲得！
@@ -240,6 +249,10 @@ export function MonthlySettlementModal({
   const cashChange = rec.cashChange ?? rec.netProfit;
   const receivableCollected = rec.receivableCollected ?? 0;
   const newReceivable = rec.newReceivable ?? 0;
+  const loanInterest = rec.loanInterest ?? 0;
+  const loanPrincipalRepayment = rec.loanPrincipalRepayment ?? 0;
+  const endingDebt = rec.endingDebt ?? 0;
+  const econPhase = rec.economyPhase ?? state.economyCycle?.phase ?? 'normal';
   const baseSalaries = rec.baseSalaries ?? rec.salaries;
   const socialInsurance = rec.socialInsurance ?? 0;
   const pls = rec.businessPLs ?? [];
@@ -329,7 +342,9 @@ export function MonthlySettlementModal({
             >
               <div className="flex items-center justify-between border-b border-stone-300 pb-1">
                 <span className="font-extrabold text-[14px]">簡易PL（損益計算書）</span>
-                <span className="text-[11px] text-stone-600">全{Math.max(1, pls.length)}事業合計</span>
+                <span className="text-[11px] text-stone-600">
+                  全{Math.max(1, pls.length)}事業合計 · 景気:{ECONOMY_CYCLE_META[econPhase].shortLabel}
+                </span>
               </div>
 
               <div className="flex flex-col gap-1">
@@ -360,8 +375,17 @@ export function MonthlySettlementModal({
                     -{rec.adCost}万 ／ -{rec.rent}万
                   </span>
                 </div>
+                {loanInterest > 0 && (
+                  <div
+                    data-testid="pl-loan-interest-row"
+                    className="flex justify-between text-indigo-900 font-bold"
+                  >
+                    <span>支払利息（銀行融資の費用）</span>
+                    <span className="font-num">-{loanInterest.toLocaleString()}万</span>
+                  </div>
+                )}
                 <div className="border-t-2 border-[#1e1b18] mt-1 pt-1.5 flex justify-between text-[15px] font-extrabold">
-                  <span>今月の全社営業利益</span>
+                  <span>{loanInterest > 0 ? '今月の全社純利益（利息控除後）' : '今月の全社営業利益'}</span>
                   <span className={`font-num ${rec.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
                     {rec.netProfit >= 0 ? '+' : ''}
                     {rec.netProfit.toLocaleString()}万円
@@ -370,7 +394,7 @@ export function MonthlySettlementModal({
               </div>
 
               <div className="text-[11px] text-stone-500 leading-snug pt-0.5">
-                ※人件費は給与に会社負担の社会保険料等（+15%）を加えた金額です。
+                ※人件費は給与に会社負担の社会保険料等（+15%）を加えた金額です。{loanInterest > 0 ? '支払利息はPL上の費用です。' : ''}
               </div>
             </div>
 
@@ -384,7 +408,7 @@ export function MonthlySettlementModal({
               </div>
               <div className="grid grid-cols-2 gap-2 text-center">
                 <div className="p-2 bg-white border border-stone-300 rounded">
-                  <div className="text-[11px] text-stone-600">今月の営業利益</div>
+                  <div className="text-[11px] text-stone-600">{loanInterest > 0 ? '今月の純利益' : '今月の営業利益'}</div>
                   <div
                     className={`font-num text-[15px] font-extrabold ${
                       rec.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
@@ -410,6 +434,20 @@ export function MonthlySettlementModal({
                 <span>先月の売掛回収：+{receivableCollected.toLocaleString()}万</span>
                 <span>翌月入金の売掛：-{newReceivable.toLocaleString()}万</span>
               </div>
+              {(loanPrincipalRepayment > 0 || endingDebt > 0) && (
+                <div
+                  data-testid="cashflow-principal-row"
+                  className="p-2 bg-indigo-50 border border-indigo-300 rounded text-[11px] text-indigo-950 flex flex-col gap-0.5"
+                >
+                  <div className="flex items-center justify-between font-num font-extrabold">
+                    <span>借入元本返済（現金のみ減）：-{loanPrincipalRepayment.toLocaleString()}万</span>
+                    <span>月末借入残高：{endingDebt.toLocaleString()}万</span>
+                  </div>
+                  <div className="leading-snug">
+                    ※利息はPL上の費用ですが、元本返済は費用ではなく手元現金だけが減ります。
+                  </div>
+                </div>
+              )}
               <div className="text-[11px] font-bold text-red-800 bg-red-50 border border-red-300 rounded px-2 py-1 leading-snug">
                 ※売掛金は翌月に入金されます。利益が黒字でも手元の現金が0以下になると倒産（黒字倒産）になります。
               </div>
@@ -577,6 +615,15 @@ export function MonthlySettlementModal({
                             </div>
                           )}
 
+                          {report.freshnessAlert && (
+                            <div
+                              data-testid="director-freshness-alert"
+                              className="text-[11px] text-orange-950 bg-orange-50 border border-orange-400 rounded px-2 py-1 font-bold"
+                            >
+                              鮮度レポート：{report.freshnessAlert}
+                            </div>
+                          )}
+
                           {report.loyaltyWarning && (
                             <div className="text-[11px] text-red-900 bg-red-50 border border-red-400 rounded px-2 py-1 font-extrabold">
                               忠誠警告：{report.loyaltyWarning}
@@ -718,17 +765,18 @@ export function PitchModal({
 }) {
   const valuation = calculateValuation(state);
   const options = getPitchOptions(state);
+  const equityPct = state.founderEquityPct ?? 100;
 
   return (
     <ModalFrame
       title="投資家ピッチ（資金調達の機会）"
-      subtitle={`算定評価額 ${valuation.toLocaleString()}万円`}
+      subtitle={`算定評価額 ${valuation.toLocaleString()}万円 · 創業者持株 ${equityPct.toFixed(1)}%`}
       headerBg="#b45309"
       canClose={false}
     >
       <div className="flex flex-col gap-3">
         <p className="text-[13px] text-stone-700 leading-relaxed">
-          ベンチャーキャピタルの前でピッチを行いました！調達額を選ぶと、次の成長マイルストーンが付与されます。達成すると知名度ボーナス！
+          ベンチャーキャピタルの前でピッチを行いました！株式発行で返済不要の資金を得られますが、創業者持株比率が下がります（希薄化）。株式を薄めたくない場合は財務画面の「銀行融資」も選べます。
         </p>
 
         <div className="flex flex-col gap-2">
@@ -745,8 +793,13 @@ export function PitchModal({
             >
               <div className="text-[15px] font-extrabold text-[#1e1b18]">{opt.label}</div>
               <div className="text-[12px] text-stone-700 mt-0.5">{opt.desc}</div>
+              {opt.dilutionPct > 0 && (
+                <div className="font-num text-[11px] font-extrabold text-rose-800 mt-1">
+                  持株比率：{equityPct.toFixed(1)}% → {opt.equityAfterPct.toFixed(1)}%（-{opt.dilutionPct.toFixed(1)}%）
+                </div>
+              )}
               {opt.milestone && (
-                <div className="text-[12px] font-bold text-blue-800 mt-1">
+                <div className="text-[12px] font-bold text-blue-800 mt-0.5">
                   目標：{opt.milestone.description}（報酬：知名度+{opt.milestone.rewardFame}）
                 </div>
               )}
@@ -909,6 +962,41 @@ export function IpoReviewModal({
           </div>
         </div>
 
+        {/* Founder Equity & Governance Impact */}
+        {(() => {
+          const eq = review.founderEquityPct ?? state.founderEquityPct ?? 100;
+          const delta = review.equityScoreDelta ?? 0;
+          const ctrl = getEquityControlStatus(eq);
+          return (
+            <div
+              data-testid="ipo-equity-impact"
+              className={`p-2.5 border-2 rounded-lg text-[12px] flex items-center justify-between gap-2 ${
+                ctrl.status === 'minority'
+                  ? 'bg-red-50 border-red-500 text-red-950'
+                  : ctrl.status === 'majority'
+                    ? 'bg-emerald-50 border-emerald-600 text-emerald-950'
+                    : 'bg-amber-50 border-amber-500 text-amber-950'
+              }`}
+            >
+              <div>
+                <div className="font-extrabold">
+                  資本政策・創業者持株比率：<span className="font-num">{eq.toFixed(1)}%</span>（{ctrl.label}）
+                </div>
+                <div className="text-[11px] mt-0.5">
+                  {ctrl.status === 'minority'
+                    ? '持株比率34%未満のため、上場時は「経営権委譲型IPO（取締役会主導）」へ分岐します。'
+                    : ctrl.status === 'majority'
+                      ? '過半数維持によりオーナー主導の安定した上場ガバナンスが高く評価されました。'
+                      : '重要決議の拒否権（34%以上）を維持し、オーナーIPOとして上場可能です。'}
+                </div>
+              </div>
+              <span className="font-num text-[14px] font-extrabold shrink-0">
+                {delta > 0 ? `+${delta}点` : `${delta}点`}
+              </span>
+            </div>
+          );
+        })()}
+
         {/* 3 Clear Branching Actions */}
         <div className="flex flex-col gap-2 pt-1">
           <button
@@ -919,7 +1007,9 @@ export function IpoReviewModal({
           >
             <div className="text-[15px] font-extrabold">
               {review.ipoApproved
-                ? 'IPO達成（新規株式上場・仮クリア）！'
+                ? review.controlStatus === 'minority'
+                  ? '経営権委譲型IPOで上場する（取締役会主導・仮クリア）'
+                  : 'オーナーIPO達成（新規株式上場・仮クリア）！'
                 : 'IPO基準未達（総合65点以上で上場承認）'}
             </div>
             <div className="text-[12px] text-blue-100 mt-0.5">
@@ -963,33 +1053,47 @@ export function ExitOfferModal({
   onStartNewGamePlus: () => void;
 }) {
   const val = calculateValuation(state);
+  const equityPct = state.founderEquityPct ?? 100;
+  const isBoardLedIpo = state.exitType === 'ipo' && state.ipoControlOutcome === 'board_led_ipo';
 
   if (state.hasCleared) {
     return (
       <ModalFrame
-        title={state.exitType === 'ipo' ? 'IPO上場 達成おめでとう！' : '大型M&A 成立おめでとう！'}
+        title={
+          state.exitType === 'ipo'
+            ? isBoardLedIpo
+              ? '経営権委譲型IPO 成立！'
+              : 'オーナーIPO上場 達成おめでとう！'
+            : '大型M&A 成立おめでとう！'
+        }
         subtitle={`${state.companyName}・仮クリア記念`}
-        headerBg="#047857"
+        headerBg={isBoardLedIpo ? '#1d4ed8' : '#047857'}
         canClose={false}
       >
         <div className="flex flex-col items-center text-center gap-3 py-1" data-testid="clear-celebration-modal">
           <div className="text-[44px]" aria-hidden="true">
-            🎉
+            {isBoardLedIpo ? '🏛️' : '🎉'}
           </div>
           <p className="text-[14px] font-bold leading-relaxed">
-            {state.founderName}さんの挑戦が実を結び、歴史に名を残すスタートアップ一代記となりました！
+            {isBoardLedIpo
+              ? `大型資金調達を重ねて上場を達成！創業者持株比率は${equityPct.toFixed(1)}%となり、取締役会主導の経営体制へとバトンを繋ぐビター＆リアルなIPOストーリーとなりました。`
+              : `${state.founderName}さんの挑戦が実を結び、歴史に名を残すスタートアップ一代記となりました！`}
           </p>
           <div className="w-full p-2.5 bg-amber-50 border-2 border-[#1e1b18] rounded-lg text-[12px] font-extrabold text-amber-950">
             クリア特典：開発フェーズを約22秒に短縮する「高速モード」が解禁されました！（画面上部で切替可）
           </div>
-          <div className="w-full grid grid-cols-2 gap-2 text-center">
-            <div className="pixel-panel p-2.5 rounded-lg">
-              <div className="text-[12px] text-stone-600">達成月数</div>
-              <div className="font-num text-[16px] font-bold">{state.month}ヶ月</div>
+          <div className="w-full grid grid-cols-3 gap-1.5 text-center">
+            <div className="pixel-panel p-2 rounded-lg">
+              <div className="text-[11px] text-stone-600">達成月数</div>
+              <div className="font-num text-[14px] font-bold">{state.month}ヶ月</div>
             </div>
-            <div className="pixel-panel p-2.5 rounded-lg">
-              <div className="text-[12px] text-stone-600">最終評価額</div>
-              <div className="font-num text-[16px] font-bold">{val.toLocaleString()}万円</div>
+            <div className="pixel-panel p-2 rounded-lg">
+              <div className="text-[11px] text-stone-600">最終評価額</div>
+              <div className="font-num text-[14px] font-bold">{val.toLocaleString()}万</div>
+            </div>
+            <div className="pixel-panel p-2 rounded-lg">
+              <div className="text-[11px] text-stone-600">創業者持株</div>
+              <div className="font-num text-[14px] font-bold">{equityPct.toFixed(1)}%</div>
             </div>
           </div>
           <div className="w-full flex flex-col gap-2 pt-2">

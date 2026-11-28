@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { COMPANY_TYPES, OFFICE_LEVELS } from '../../game/data/companyTypes';
 import { PERSONALITY_META } from '../../game/data/candidates';
 import { getActiveBusiness, getBusinessFixedCost, getMaxMembers } from '../../game/engine';
+import { getOnboardingLabel } from '../../game/realism';
 import { GameState } from '../../game/types';
 import { PixelAvatar } from '../PixelAvatar';
 import { ModalFrame } from './ModalFrame';
@@ -77,6 +78,18 @@ export function TeamModal({
                   <div className="text-[12px] text-stone-600 font-bold">
                     {roleName} · {pMeta.label}
                   </div>
+                  {(() => {
+                    const obLabel = getOnboardingLabel(m);
+                    if (!obLabel) return null;
+                    return (
+                      <div
+                        data-testid="member-onboarding-badge"
+                        className="inline-block mt-0.5 px-1.5 py-0.5 bg-indigo-50 border border-indigo-400 rounded text-[11px] font-extrabold text-indigo-950"
+                      >
+                        {obLabel}
+                      </div>
+                    );
+                  })()}
                   <div className="text-[12px] text-stone-700 mt-0.5 flex items-center gap-3 font-num font-bold">
                     <span>専門力 {m.skill}</span>
                     <span>機動力 {m.speed}</span>

@@ -182,7 +182,7 @@ export function ApprovalQueueModal({
                 </div>
                 <p className="leading-relaxed">
                   部長に委任した事業の軽微な出来事は部長が自動処理して月次報告へ記載します。
-                  手元現金の20%超または500万円超の大型投資、全社級危機、部長の引き抜き危機のみがここに起案されます。
+                  手元現金の20%超または500万円超の大型投資、銀行融資の最終承認、全社級危機、部長の引き抜き危機のみがここに起案されます。
                 </p>
               </div>
             ) : (
@@ -191,7 +191,11 @@ export function ApprovalQueueModal({
                   key={item.id}
                   data-testid={`approval-item-${item.kind}`}
                   className={`pixel-panel p-3 rounded-lg flex flex-col gap-2 ${
-                    item.urgency === 'high' ? 'bg-red-50/90' : 'bg-[#fdfbf7]'
+                    item.urgency === 'high'
+                      ? 'bg-red-50/90'
+                      : item.kind === 'bank_loan'
+                        ? 'bg-indigo-50/80'
+                        : 'bg-[#fdfbf7]'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -202,7 +206,9 @@ export function ApprovalQueueModal({
                       className={`text-[10px] font-extrabold px-1.5 py-0.5 border border-[#1e1b18] whitespace-nowrap shrink-0 ${
                         item.urgency === 'high'
                           ? 'bg-red-600 text-white'
-                          : 'bg-amber-300 text-[#1e1b18]'
+                          : item.kind === 'bank_loan'
+                            ? 'bg-indigo-700 text-white'
+                            : 'bg-amber-300 text-[#1e1b18]'
                       }`}
                     >
                       {item.reasonBadge}
@@ -223,9 +229,11 @@ export function ApprovalQueueModal({
                           className={`pixel-btn w-full text-left p-2.5 rounded-lg transition-colors ${
                             unaffordable
                               ? 'bg-stone-200 text-stone-500'
-                              : opt.cashDelta && opt.cashDelta < 0
-                                ? 'bg-amber-100 hover:bg-amber-200 text-[#1e1b18]'
-                                : 'bg-white hover:bg-stone-100 text-[#1e1b18]'
+                              : opt.bankLoanOffer
+                                ? 'bg-indigo-100 hover:bg-indigo-200 text-indigo-950'
+                                : opt.cashDelta && opt.cashDelta < 0
+                                  ? 'bg-amber-100 hover:bg-amber-200 text-[#1e1b18]'
+                                  : 'bg-white hover:bg-stone-100 text-[#1e1b18]'
                           }`}
                         >
                           <div className="text-[13px] font-extrabold">

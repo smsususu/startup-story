@@ -16,6 +16,7 @@ import {
   hasAnyActiveDelegatedBusiness,
 } from '../game/engine';
 import { CharPose, drawDeskStation, drawOfficeBackdrop, getCharacterSprite } from '../game/pixelArt';
+import { getBusinessFreshness, getFreshnessStatusMeta } from '../game/realism';
 import { ActiveProject, GameState, Member } from '../game/types';
 
 interface OfficeCanvasProps {
@@ -653,20 +654,39 @@ export function OfficeCanvas({
         </div>
       )}
 
-      {/* Top micro ticker inside office frame: Trend + Market Environment */}
-      {!demoMode && (
-        <div className="flex items-center justify-between gap-2 px-2.5 py-1 bg-[#2a2520] text-[#faf6ee] text-[12px] border-b border-stone-700 shrink-0">
-          <div className="truncate">
-            <span className="text-amber-300 font-bold">流行:</span>{' '}
-            <span className="font-bold">{trendLabel}</span>
-            <span className="text-stone-400 mx-1">→</span>
-            <span className="text-stone-300">次:{nextTrendLabel}</span>
+      {/* Top micro ticker inside office frame: Trend + Product Freshness + Market Environment */}
+      {!demoMode && (() => {
+        const bizFreshness = getBusinessFreshness(activeBiz);
+        const freshMeta = getFreshnessStatusMeta(bizFreshness);
+        return (
+          <div className="flex items-center justify-between gap-1.5 px-2.5 py-1 bg-[#2a2520] text-[#faf6ee] text-[11px] border-b border-stone-700 shrink-0">
+            <div className="truncate min-w-0">
+              <span className="text-amber-300 font-bold">流行:</span>{' '}
+              <span className="font-bold">{trendLabel}</span>
+              <span className="text-stone-400 mx-0.5">→</span>
+              <span className="text-stone-300">{nextTrendLabel}</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span
+                data-testid="business-freshness-badge"
+                title={`プロダクト鮮度：${freshMeta.label}（既存作と同構成でリニューアルすると100%回復）`}
+                className={`px-1.5 py-0.5 rounded font-num font-extrabold text-[10px] whitespace-nowrap ${
+                  freshMeta.tone === 'fresh'
+                    ? 'bg-emerald-900/90 text-emerald-200 border border-emerald-500/60'
+                    : freshMeta.tone === 'aging'
+                      ? 'bg-amber-900/90 text-amber-200 border border-amber-500/70'
+                      : 'bg-rose-900/95 text-rose-100 border border-rose-400'
+                }`}
+              >
+                鮮度 {bizFreshness}%
+              </span>
+              <span className="text-sky-300 font-bold truncate max-w-[92px]">
+                {state.environment.title}
+              </span>
+            </div>
           </div>
-          <div className="shrink-0 text-sky-300 font-bold truncate max-w-[130px]">
-            {state.environment.title}
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 1-Line Industry News Ticker (Rival company activity & transfers) */}
       {!demoMode && (

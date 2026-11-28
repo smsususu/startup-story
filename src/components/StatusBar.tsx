@@ -8,6 +8,7 @@ import {
   getDevPhaseDurationSec,
   getMilestoneProgressPct,
 } from '../game/engine';
+import { ECONOMY_CYCLE_META } from '../game/realism';
 import { GameSpeed, GameState } from '../game/types';
 
 interface StatusBarProps {
@@ -42,6 +43,10 @@ export function StatusBar({
   const devDuration = getDevPhaseDurationSec(state);
   const remainingDevSec = Math.max(0, Math.ceil(devDuration - state.monthElapsedSec));
   const isDeveloping = state.phase === 'developing';
+  const econPhase = state.economyCycle?.phase ?? 'normal';
+  const econMeta = ECONOMY_CYCLE_META[econPhase];
+  const econNext = state.economyCycle?.nextPhase ?? 'boom';
+  const showEconForecast = (state.economyCycle?.monthsRemaining ?? 12) <= 4;
 
   return (
     <header className="bg-[#fdfbf7] border-b-2 border-[#1e1b18] px-2.5 pt-2 pb-1.5 shrink-0 select-none">
@@ -114,9 +119,9 @@ export function StatusBar({
         </div>
       </div>
 
-      {/* Phase Status Strip + Cash Runway readout */}
-      <div className="flex items-center justify-between gap-2 py-1 border-b border-stone-200 text-[12px]">
-        <div className="flex items-center gap-1.5 min-w-0">
+      {/* Phase Status Strip + Economy Cycle Badge + Cash Runway readout */}
+      <div className="flex items-center justify-between gap-1.5 py-1 border-b border-stone-200 text-[11px]">
+        <div className="flex items-center gap-1 min-w-0">
           <span
             data-testid="phase-badge"
             className={`px-1.5 py-0.5 border border-[#1e1b18] font-extrabold shrink-0 ${
@@ -125,12 +130,26 @@ export function StatusBar({
                 : 'bg-amber-200 text-[#1e1b18]'
             }`}
           >
-            {isDeveloping ? '開発中' : '判断フェーズ'}
+            {isDeveloping ? '開発中' : '判断中'}
+          </span>
+          <span
+            data-testid="economy-badge"
+            title={`${econMeta.label}（${econMeta.desc}）`}
+            className={`px-1.5 py-0.5 border font-extrabold shrink-0 whitespace-nowrap ${
+              econPhase === 'boom'
+                ? 'bg-emerald-100 border-emerald-700 text-emerald-950'
+                : econPhase === 'recession'
+                  ? 'bg-rose-100 border-rose-700 text-rose-950'
+                  : 'bg-stone-100 border-stone-500 text-stone-800'
+            }`}
+          >
+            景気:{econMeta.shortLabel}
+            {showEconForecast ? `→${ECONOMY_CYCLE_META[econNext].shortLabel}` : ''}
           </span>
           <span className="font-num font-bold text-stone-700 truncate">
             {isDeveloping
-              ? `残り約${remainingDevSec}秒${state.fastModeUnlocked && state.fastModeEnabled ? '(高速)' : ''}`
-              : '時間停止中（企画・経営判断）'}
+              ? `残${remainingDevSec}秒${state.fastModeUnlocked && state.fastModeEnabled ? '(高)' : ''}`
+              : '停止中'}
           </span>
         </div>
 
@@ -149,12 +168,12 @@ export function StatusBar({
           >
             {runway.isProfitable
               ? '現金黒字'
-              : `残${runway.months?.toFixed(1) ?? '0.0'}ヶ月 / 焼-${runway.netBurn}万`}
+              : `残${runway.months?.toFixed(1) ?? '0.0'}ヶ月 / -${runway.netBurn}万`}
           </div>
         ) : (
           <div className="font-num font-bold text-stone-600 shrink-0 whitespace-nowrap">
             {state.businesses.length > 1
-              ? `${state.businesses.length}事業運営中`
+              ? `${state.businesses.length}事業`
               : `シェア ${state.playerMarketShare}%`}
           </div>
         )}

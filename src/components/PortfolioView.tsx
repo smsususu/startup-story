@@ -17,6 +17,11 @@ import {
   getTotalAccountsReceivable,
   getUnopenedBusinessTypes,
 } from '../game/engine';
+import {
+  ECONOMY_CYCLE_META,
+  getBusinessFreshness,
+  getTotalDebt,
+} from '../game/realism';
 import { CompanyTypeId, GameState } from '../game/types';
 
 interface PortfolioViewProps {
@@ -38,6 +43,8 @@ export function PortfolioView({
   const unopened = getUnopenedBusinessTypes(state);
   const totalValuation = calculateValuation(state);
   const totalAR = getTotalAccountsReceivable(state);
+  const totalDebt = getTotalDebt(state);
+  const econMeta = ECONOMY_CYCLE_META[state.economyCycle?.phase ?? 'normal'];
   const canOpenSlot = state.businesses.length < maxBiz && unopened.length > 0;
   const isDecision = state.phase === 'decision';
 
@@ -109,13 +116,32 @@ export function PortfolioView({
 
         <div className="flex items-center justify-between text-[12px] text-stone-700 pt-1 border-t border-stone-200">
           <span>
-            全社合計顧客 <strong className="font-num text-[#1e1b18]">{state.customers.toLocaleString()}</strong>
+            全社顧客 <strong className="font-num text-[#1e1b18]">{state.customers.toLocaleString()}</strong>
           </span>
           <span>
-            全社評判 <strong className="font-num text-amber-800">★{state.reputation.toFixed(1)}</strong>
+            評判 <strong className="font-num text-amber-800">★{state.reputation.toFixed(1)}</strong>
           </span>
           <span>
             知名度 <strong className="font-num text-[#1e1b18]">{state.fame}</strong>
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between text-[11px] text-stone-700 pt-1 border-t border-stone-200">
+          <span>
+            創業者持株{' '}
+            <strong
+              className={`font-num ${
+                (state.founderEquityPct ?? 100) < 34 ? 'text-red-700' : 'text-[#1e1b18]'
+              }`}
+            >
+              {(state.founderEquityPct ?? 100).toFixed(1)}%
+            </strong>
+          </span>
+          <span>
+            借入残高 <strong className="font-num text-[#1e1b18]">{totalDebt.toLocaleString()}万</strong>
+          </span>
+          <span>
+            景気 <strong className="text-[#1e1b18]">{econMeta.label}</strong>
           </span>
         </div>
       </div>
@@ -203,6 +229,7 @@ export function PortfolioView({
               {(() => {
                 const dirMember = getBusinessDirectorMember(biz);
                 const mat = getBusinessMaturity(state, biz.id);
+                const bizFresh = getBusinessFreshness(biz);
                 return (
                   <div className="flex items-center justify-between text-[11px] text-stone-600 pt-1 border-t border-stone-200 gap-2">
                     <span className="truncate">
@@ -214,8 +241,19 @@ export function PortfolioView({
                           ? '手動運営 · 部長任命可！'
                           : `手動運営 · メンバー${biz.members.length}名`}
                     </span>
-                    <span className="font-bold text-stone-700 shrink-0">
-                      評価目安 <strong className="font-num">{bizVal.toLocaleString()}万</strong> →
+                    <span className="font-bold text-stone-700 shrink-0 whitespace-nowrap">
+                      <span
+                        className={`font-num mr-1.5 ${
+                          bizFresh < 55
+                            ? 'text-red-700'
+                            : bizFresh < 75
+                              ? 'text-amber-800'
+                              : 'text-emerald-700'
+                        }`}
+                      >
+                        鮮度{bizFresh}%
+                      </span>
+                      評価 <strong className="font-num">{bizVal.toLocaleString()}万</strong> →
                     </span>
                   </div>
                 );

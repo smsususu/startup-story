@@ -13,6 +13,7 @@ import {
   getMaxProjectSlots,
   getRepetitionDecay,
 } from '../../game/engine';
+import { getComboCurrentFreshness } from '../../game/realism';
 import { GameState, MemberRole, StockLotLevel } from '../../game/types';
 import { ModalFrame } from './ModalFrame';
 
@@ -75,6 +76,8 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
 
   const comboKey = getComboKey(axisAId, axisBId);
   const discovered = state.discoveredCombos[comboKey];
+  const comboFreshness = getComboCurrentFreshness(activeBiz, axisAId, axisBId);
+  const isRenewal = comboFreshness !== null;
   const isTrend = state.currentTrendAxisA === axisAId;
   const repeatMult = getRepetitionDecay(state, axisAId, axisBId);
   const trendLabel = availA.find((a) => a.id === state.currentTrendAxisA)?.label ?? '';
@@ -125,8 +128,10 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
               style={{ backgroundColor: cfg.accentColor }}
             >
               {ecDeposit > 0
-                ? `手付${ecDeposit}万円で開発スタート！（約${devDuration}秒）`
-                : `開発スタート！（約${devDuration}秒）`}
+                ? `手付${ecDeposit}万円で${isRenewal ? 'リニューアル' : ''}開発スタート！（約${devDuration}秒）`
+                : isRenewal
+                  ? `リニューアル開発スタート！（約${devDuration}秒）`
+                  : `開発スタート！（約${devDuration}秒）`}
             </button>
             {canQueueMultiBiz && (
               <button
@@ -228,6 +233,17 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
               {discovered ? `発見済み：${getSynergyLabel(discovered.synergy)}` : '未発見（リリースで判明！）'}
             </span>
           </div>
+          {isRenewal && (
+            <div
+              data-testid="renewal-preview-banner"
+              className="p-2 bg-emerald-50 border border-emerald-500 rounded text-[12px] font-bold text-emerald-950 leading-snug"
+            >
+              リニューアル企画（自動判定）：現在の鮮度 <strong className="font-num">{comboFreshness}%</strong> → 完了時に<strong>100%へ回復！</strong>
+              <span className="block text-[11px] font-normal text-emerald-900 mt-0.5">
+                ※既存作と同じ組み合わせを選ぶと自動でリニューアル扱いになり、落ち込んだ継続売上を回復できます。
+              </span>
+            </div>
+          )}
           {isTrend && (
             <div className="text-amber-800 font-bold">
               追い風ボーナス：今期の流行カテゴリに一致！（獲得＋35%）
@@ -235,7 +251,7 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
           )}
           {repeatMult < 1 && (
             <div className="text-red-700 font-bold">
-              注意：同じ組み合わせの連続投入により効果が減衰します（{Math.round(repeatMult * 100)}%）
+              注意：鮮度が高い状態での連続投入により初動効果が減衰します（{Math.round(repeatMult * 100)}%）
             </div>
           )}
         </section>
@@ -300,6 +316,11 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
                     {roleMembers.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.name}（力{m.skill}/忠{m.loyalty}
+                        {(m.onboardingMonthsLeft ?? 0) > 0
+                          ? m.hiringTier === 'veteran'
+                            ? '・馴染中'
+                            : '・育成中'
+                          : ''}
                         {m.fatigue >= 70 ? '・疲' : ''}）
                       </option>
                     ))}

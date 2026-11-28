@@ -24,11 +24,13 @@ import {
   getAvailableAxisA,
   getAvailableCandidates,
   getBusinessMaturity,
+  getCompanyBankUnderwriting,
   getDevPhaseDurationSec,
   getMaxBusinessCount,
   getMaxProjectSlots,
   getMonthlyFixedCost,
   getNextBusinessLaunchCost,
+  getPitchOptions,
   getRepetitionDecay,
   giveMemberRaise,
   giveMemberRest,
@@ -38,6 +40,7 @@ import {
   launchNewBusiness,
   migrateGameState,
   processMonthlySettlement,
+  requestBankLoanApproval,
   resolveApprovalItem,
   resolveEventChoice,
   selectBusiness,
@@ -56,6 +59,15 @@ import {
   isMajorApprovalCost,
   isMinorEventForDirector,
 } from './directors';
+import {
+  FRESHNESS_FLOOR,
+  advanceEconomyCycle,
+  getBusinessFreshness,
+  getComboCurrentFreshness,
+  getEconomyForecastText,
+  getMemberEffectiveMultiplier,
+  getTotalDebt,
+} from './realism';
 import {
   ANNUAL_UNLOCKS,
   COMPANY_TYPES,
@@ -540,7 +552,11 @@ test('Fix 2: IPO review occurs ONLY after Month 120 across all businesses; M&A o
 
   const review = evaluateIpoReview(richState);
   assert.ok(review.totalScore >= 65 && review.totalScore <= 100);
-  assert.equal(review.valuationScore + review.shareScore + review.reputationScore, review.totalScore);
+  const expectedTotal = Math.max(
+    0,
+    Math.min(100, review.valuationScore + review.shareScore + review.reputationScore + (review.equityScoreDelta ?? 0)),
+  );
+  assert.equal(review.totalScore, expectedTotal);
 
   const cleared = executeExit(m120, 'ipo');
   assert.equal(cleared.hasCleared, true);
@@ -991,11 +1007,291 @@ test('Approval Queue: Minor vs Major event routing, resolving approvals, 2nd bus
     })),
   };
   const migratedV5 = migrateGameState(v4Save as unknown as Partial<ReturnType<typeof createInitialGameState>>);
-  assert.equal(migratedV5.version, 5);
+  assert.equal(migratedV5.version, 6);
   assert.equal(migratedV5.businesses[0].director, null);
   assert.equal(migratedV5.businesses[0].directorPolicy, 'balanced');
   assert.equal(migratedV5.businesses[0].monthlyBudgetCap, 150);
   assert.equal(migratedV5.businesses[0].delegationPaused, false);
   assert.deepEqual(migratedV5.approvalQueue, []);
+  assert.equal(migratedV5.founderEquityPct, 100);
+  assert.deepEqual(migratedV5.bankLoans, []);
+  assert.equal(migratedV5.economyCycle.phase, 'normal');
 });
+
+test('Bank Loans: underwriting scales with performance & economy, routes via approval queue, zero equity dilution, and separates interest (PL expense) from principal (cash-only)', () => {
+  const early = createInitialGameState('saas', '融資テスト社', 'アキラ', null, true);
+  const earlyUw = getCompanyBankUnderwriting(early);
+  const smallOffer = earlyUw.offers.find((o) => o.tier === 'small')!;
+  const largeOffer = earlyUw.offers.find((o) => o.tier === 'large')!;
+  assert.equal(smallOffer.eligible, true, 'Early company should qualify for small policy loan');
+  assert.equal(largeOffer.eligible, false, 'Early company with zero profit should not qualify for large loan');
+
+  // Recession tightens credit limit & raises interest rate compared to boom
+  const strongBase = syncActiveBusinessMirrors({
+    ...early,
+    month: 36,
+    cash: 2500,
+    businesses: [
+      {
+        ...early.businesses[0],
+        customers: 800,
+        lastMonthRevenue: 1200,
+        lastMonthProfit: 450,
+      },
+    ],
+  });
+  const boomUw = getCompanyBankUnderwriting({
+    ...strongBase,
+    economyCycle: { ...strongBase.economyCycle, phase: 'boom' },
+  });
+  const recUw = getCompanyBankUnderwriting({
+    ...strongBase,
+    economyCycle: { ...strongBase.economyCycle, phase: 'recession' },
+  });
+  assert.ok(boomUw.availableLimit > recUw.availableLimit, 'Boom credit limit should exceed recession');
+  assert.ok(recUw.offers[0].annualRate > boomUw.offers[0].annualRate, 'Recession rate should exceed boom rate');
+
+  // Apply -> goes to Approval Queue, cash not yet disbursed
+  const cashBefore = early.cash;
+  const requested = requestBankLoanApproval(early, smallOffer.id);
+  assert.equal(requested.cash, cashBefore);
+  assert.equal(requested.bankLoans.length, 0);
+  const loanItem = requested.approvalQueue.find((q) => q.kind === 'bank_loan');
+  assert.ok(loanItem, 'Bank loan application must appear in approvalQueue');
+
+  // Approve in Approval Queue -> disburses cash, adds BankLoan, keeps founderEquityPct at 100%
+  const approved = resolveApprovalItem(requested, loanItem!.id, 'approve_loan');
+  assert.equal(approved.cash, cashBefore + smallOffer.amount);
+  assert.equal(approved.bankLoans.length, 1);
+  assert.equal(approved.founderEquityPct, 100, 'Bank loan must NOT dilute founder equity');
+  assert.equal(getTotalDebt(approved.bankLoans), smallOffer.amount);
+
+  // Settlement: interest is deducted from PL netProfit, while principal repayment reduces ONLY cash
+  const settled = processMonthlySettlement(approved, () => 0.9);
+  const rec = settled.pendingSettlement!;
+  assert.ok((rec.loanInterest ?? 0) > 0, 'Loan interest should be recorded as PL expense');
+  assert.ok((rec.loanPrincipalRepayment ?? 0) > 0, 'Principal repayment should be recorded');
+  const sumBizProfit = (rec.businessPLs ?? []).reduce((s, b) => s + b.businessProfit, 0);
+  assert.equal(rec.netProfit, sumBizProfit - (rec.loanInterest ?? 0), 'netProfit = sumBizProfit - loanInterest');
+  const expectedCashChange =
+    rec.netProfit + (rec.receivableCollected ?? 0) - (rec.newReceivable ?? 0) - (rec.loanPrincipalRepayment ?? 0);
+  assert.equal(rec.cashChange, expectedCashChange, 'Principal repayment reduces cash but NOT PL profit');
+  assert.equal(rec.endingDebt, smallOffer.amount - (rec.loanPrincipalRepayment ?? 0));
+});
+
+test('Founder Equity: VC pitch dilutes equity accurately, bank loan does not, and low equity (<34%) penalizes IPO & triggers board_led_ipo branch', () => {
+  let state = createInitialGameState('saas', '資本政策テスト社', 'ユイ', null, true);
+  state = { ...state, month: 6, pitchAvailableMonth: 6 };
+  const opts = getPitchOptions(state);
+  const aggressive = opts.find((o) => o.id === 'aggressive')!;
+  assert.ok(aggressive.dilutionPct > 0);
+  assert.ok(aggressive.equityAfterPct < 100);
+
+  const afterPitch = executePitch(state, 'aggressive');
+  assert.ok(Math.abs(afterPitch.founderEquityPct - aggressive.equityAfterPct) <= 0.11);
+
+  // Compare IPO Review with >=51% vs <34%
+  const richBase = syncActiveBusinessMirrors({
+    ...afterPitch,
+    month: 120,
+    cash: 12000,
+    fame: 650,
+    stage: 'expansion',
+    businesses: [
+      {
+        ...afterPitch.businesses[0],
+        customers: 8000,
+        reputation: 4.8,
+        marketShare: 72,
+        lastMonthRevenue: 5500,
+      },
+    ],
+  });
+  const highEqReview = evaluateIpoReview({ ...richBase, founderEquityPct: 60 });
+  const lowEqReview = evaluateIpoReview({ ...richBase, founderEquityPct: 28 });
+  assert.equal(highEqReview.equityScoreDelta, 5);
+  assert.equal(highEqReview.controlStatus, 'majority');
+  assert.equal(lowEqReview.equityScoreDelta, -12);
+  assert.equal(lowEqReview.controlStatus, 'minority');
+  assert.ok(highEqReview.totalScore > lowEqReview.totalScore);
+
+  // Execute IPO with <34% -> board_led_ipo vs >=34% -> owner_ipo
+  const boardLed = executeExit({ ...richBase, founderEquityPct: 28 }, 'ipo');
+  assert.equal(boardLed.ipoControlOutcome, 'board_led_ipo');
+  const ownerIpo = executeExit({ ...richBase, founderEquityPct: 60 }, 'ipo');
+  assert.equal(ownerIpo.ipoControlOutcome, 'owner_ipo');
+});
+
+test('Economy Cycle: transitions across boom/normal/recession with <=4m forecast and impacts recurring revenue & valuation', () => {
+  const base = syncActiveBusinessMirrors({
+    ...createInitialGameState('saas', '景気テスト社', 'ハルト', null, true),
+    businesses: [
+      {
+        ...createInitialGameState('saas', '景気テスト社', 'ハルト', null, true).businesses[0],
+        customers: 500,
+        lastMonthRevenue: 500,
+      },
+    ],
+  });
+  const boomVal = calculateValuation({
+    ...base,
+    economyCycle: { ...base.economyCycle, phase: 'boom' },
+  });
+  const recVal = calculateValuation({
+    ...base,
+    economyCycle: { ...base.economyCycle, phase: 'recession' },
+  });
+  assert.ok(boomVal > recVal, 'Boom valuation must exceed recession valuation');
+
+  // Forecast appears when monthsRemaining <= 4
+  const nearShift = {
+    phase: 'normal' as const,
+    monthsRemaining: 3,
+    nextPhase: 'recession' as const,
+    lastTransitionMonth: 1,
+  };
+  const forecastText = getEconomyForecastText(nearShift);
+  assert.ok(forecastText && forecastText.includes('不況'));
+
+  // Transition fires when monthsRemaining reaches 0
+  const aboutToShift = {
+    phase: 'normal' as const,
+    monthsRemaining: 1,
+    nextPhase: 'boom' as const,
+    lastTransitionMonth: 1,
+  };
+  const adv = advanceEconomyCycle(aboutToShift, 20, () => 0.5);
+  assert.equal(adv.changed, true);
+  assert.equal(adv.nextCycle.phase, 'boom');
+  assert.ok(adv.nextCycle.monthsRemaining >= 16);
+});
+
+test('Product Freshness & Renewal: stays 100% during 4-month grace period, decays to floor, auto-renews on same combo, and directors flag freshnessAlert', () => {
+  let state = createInitialGameState('saas', '鮮度テスト社', 'レン', null, true);
+  const founderId = state.members[0].id;
+  state = startProject(state, {
+    slotIndex: 0,
+    name: '初号機SaaS',
+    axisAId: 'chat',
+    axisBId: 'smb',
+    assignedIds: { maker: founderId },
+    launchDevImmediately: false,
+  });
+  state = completeProjectRelease(state, state.activeProjects[0].id, () => 0.5);
+  assert.equal(getBusinessFreshness(state.businesses[0]), 100);
+  assert.equal(getComboCurrentFreshness(state.businesses[0], 'chat', 'smb'), 100);
+
+  // Within grace period (<= 4 months after release): freshness remains 100
+  state = processMonthlySettlement({ ...state, month: 2 }, () => 0.9);
+  assert.equal(getBusinessFreshness(state.businesses[0]), 100);
+
+  // After grace period (month 10 -> 9 months since release): freshness decays gently
+  state = processMonthlySettlement({ ...state, month: 10 }, () => 0.9);
+  const decayed = getComboCurrentFreshness(state.businesses[0], 'chat', 'smb')!;
+  assert.ok(decayed < 100 && decayed >= FRESHNESS_FLOOR, `Freshness should decay below 100 (got ${decayed})`);
+
+  // Force freshness to 50% -> repetition decay waived, startProject marks isRenewal: true, release restores to 100%
+  const staleBiz = {
+    ...state.businesses[0],
+    releasedProducts: state.businesses[0].releasedProducts.map((p) => ({ ...p, freshness: 50 })),
+  };
+  let staleState = syncActiveBusinessMirrors({ ...state, businesses: [staleBiz], activeModal: null });
+  assert.equal(getRepetitionDecay(staleState, 'chat', 'smb'), 1.0, 'Stale renewal waives repetition penalty');
+
+  staleState = startProject(staleState, {
+    slotIndex: 0,
+    name: '初号機SaaS v2',
+    axisAId: 'chat',
+    axisBId: 'smb',
+    assignedIds: { maker: founderId },
+    launchDevImmediately: false,
+  });
+  assert.equal(staleState.activeProjects[0].isRenewal, true);
+  staleState = completeProjectRelease(staleState, staleState.activeProjects[0].id, () => 0.5);
+  assert.equal(staleState.pendingRelease?.isRenewal, true);
+  assert.equal(getComboCurrentFreshness(staleState.businesses[0], 'chat', 'smb'), 100);
+
+  // Director detects low freshness (< 65%) and logs freshnessAlert + auto-plans renewal
+  const matureBase = createInitialGameState('saas', '部長鮮度テスト社', 'ソラ', null, true);
+  const cand = getAvailableCandidates(matureBase)[0];
+  let withMember = hireCandidate({ ...matureBase, cash: 5000 }, cand.id);
+  const empId = withMember.members.find((m) => !m.isFounder)!.id;
+  withMember = syncActiveBusinessMirrors({
+    ...withMember,
+    month: 20,
+    businesses: [
+      {
+        ...withMember.businesses[0],
+        customers: 300,
+        lastMonthRevenue: 400,
+        releasedProducts: [
+          {
+            id: 'old_prod',
+            name: '旧型ツール',
+            axisAId: 'chat',
+            axisBId: 'smb',
+            axisALabel: 'チャット',
+            axisBLabel: '中小企業',
+            synergy: 'good',
+            quality: 70,
+            initialRevenue: 120,
+            newCustomers: 80,
+            rating: 4.1,
+            releasedMonth: 2,
+            freshness: 48,
+            lastRefreshedMonth: 2,
+          },
+        ],
+      },
+    ],
+  });
+  const appointed = appointDirector(withMember, withMember.businesses[0].id, empId, 'balanced', 150);
+  const started = beginDevelopmentPhase(appointed, () => 0.5);
+  assert.ok(started.businesses[0].activeProjects.length > 0, 'Director should auto-plan renewal');
+  assert.equal(started.businesses[0].activeProjects[0].isRenewal, true);
+  assert.ok(started.businesses[0].pendingDirectorReport?.freshnessAlert, 'Director report should include freshnessAlert');
+});
+
+test('Recruiting Realism: standard hires get 2m@70% onboarding, veteran hires get 1m@85%, and onboarding counts down monthly to 100%', () => {
+  // Year 2 unlocks veteran candidates alongside standard ones
+  const state = {
+    ...createInitialGameState('saas', '採用育成テスト社', 'ナオ', null, true),
+    month: 15,
+    cash: 5000,
+    officeLevel: 2,
+  };
+  const pool = getAvailableCandidates(state);
+  const standardCand = pool.find((c) => c.salary < 46 && c.skill < 55);
+  const veteranCand = pool.find((c) => c.salary >= 46 || c.skill >= 55);
+  assert.ok(standardCand, 'Standard candidate should exist');
+  assert.ok(veteranCand, 'Veteran candidate should exist in Year 2');
+
+  let afterHire = hireCandidate(state, standardCand!.id);
+  const stdMember = afterHire.members.find((m) => m.name === standardCand!.name)!;
+  assert.equal(stdMember.hiringTier, 'standard');
+  assert.equal(stdMember.onboardingMonthsLeft, 2);
+  assert.equal(getMemberEffectiveMultiplier(stdMember), 0.7);
+
+  afterHire = hireCandidate(afterHire, veteranCand!.id);
+  const vetMember = afterHire.members.find((m) => m.name === veteranCand!.name)!;
+  assert.equal(vetMember.hiringTier, 'veteran');
+  assert.equal(vetMember.onboardingMonthsLeft, 1);
+  assert.equal(getMemberEffectiveMultiplier(vetMember), 0.85);
+
+  // After 1 monthly settlement: veteran reaches 0 (100%), standard reaches 1 (still 70%)
+  const afterM1 = processMonthlySettlement(afterHire, () => 0.9);
+  const stdM1 = afterM1.members.find((m) => m.name === standardCand!.name)!;
+  const vetM1 = afterM1.members.find((m) => m.name === veteranCand!.name)!;
+  assert.equal(vetM1.onboardingMonthsLeft, 0);
+  assert.equal(getMemberEffectiveMultiplier(vetM1), 1.0);
+  assert.equal(stdM1.onboardingMonthsLeft, 1);
+  assert.equal(getMemberEffectiveMultiplier(stdM1), 0.7);
+
+  // After 2nd monthly settlement: standard reaches 0 (100%)
+  const afterM2 = processMonthlySettlement(afterM1, () => 0.9);
+  const stdM2 = afterM2.members.find((m) => m.name === standardCand!.name)!;
+  assert.equal(stdM2.onboardingMonthsLeft, 0);
+  assert.equal(getMemberEffectiveMultiplier(stdM2), 1.0);
+});
+
 
