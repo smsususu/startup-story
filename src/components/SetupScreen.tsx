@@ -57,7 +57,7 @@ export function SetupScreen({ carryOver, onBack, onConfirmStart }: SetupScreenPr
         {step === 'type' ? (
           <div className="flex flex-col gap-3">
             <p className="text-[13px] text-stone-700 leading-relaxed">
-              どのジャンルで起業しますか？作るもの・収益の増え方・固有イベントが大きく変わります。
+              どのジャンルで起業しますか？10年間（120ヶ月）で毎年新要素を解禁しながら、10年目12月末のIPO審査を目指します。
             </p>
 
             {TYPE_ORDER.map((id) => {

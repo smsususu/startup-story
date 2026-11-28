@@ -478,6 +478,154 @@ export function AnnualAwardModal({
   );
 }
 
+export function AnnualUnlockModal({
+  state,
+  onClose,
+}: {
+  state: GameState;
+  onClose: () => void;
+}) {
+  const notice = state.pendingAnnualUnlock;
+  if (!notice) return null;
+
+  return (
+    <ModalFrame
+      title={`${notice.year}年目突入！新要素解禁`}
+      subtitle={`創業${notice.year}年目のステップアップ`}
+      headerBg="#1d4ed8"
+      canClose={false}
+      footer={
+        <button
+          type="button"
+          onClick={onClose}
+          className="pixel-btn w-full min-h-[46px] bg-amber-400 text-[#1e1b18] rounded-lg text-[15px] font-extrabold"
+        >
+          新要素を活かして経営を進める！
+        </button>
+      }
+    >
+      <div className="flex flex-col items-center text-center gap-3 py-1" data-testid="annual-unlock-modal">
+        <div className="text-[40px]" aria-hidden="true">
+          ✨
+        </div>
+        <div className="font-pixel text-[18px] font-bold text-blue-900">
+          {notice.title}
+        </div>
+        <p className="text-[13px] text-stone-700 leading-relaxed">{notice.desc}</p>
+        <div className="w-full p-3 bg-blue-50 border-2 border-[#1e1b18] rounded-lg text-[13px] font-extrabold text-blue-950">
+          効果：{notice.effectSummary}
+        </div>
+        <div className="text-[12px] text-stone-600">
+          目標の「10年目12月 IPO審査」まであと{Math.max(1, 11 - notice.year)}年！
+        </div>
+      </div>
+    </ModalFrame>
+  );
+}
+
+export function IpoReviewModal({
+  state,
+  onChooseExit,
+  onContinueEndless,
+}: {
+  state: GameState;
+  onChooseExit: (type: 'ipo' | 'ma') => void;
+  onContinueEndless: () => void;
+}) {
+  const review = state.pendingIpoReview;
+  if (!review) return null;
+  const val = review.valuation;
+
+  return (
+    <ModalFrame
+      title="10年目12月・IPO（上場）審査結果"
+      subtitle={`総合スコア ${review.totalScore}点 / 評価ランク ${review.grade}`}
+      headerBg={review.ipoApproved ? '#047857' : '#92400e'}
+      canClose={false}
+    >
+      <div className="flex flex-col gap-3" data-testid="ipo-review-modal">
+        <div className="pixel-panel p-3 rounded-lg text-center">
+          <div className="text-[12px] font-bold text-stone-600">証券取引所 総合評価</div>
+          <div className="flex items-baseline justify-center gap-3 mt-1">
+            <span className="font-pixel text-[30px] font-extrabold text-amber-700">
+              ランク {review.grade}
+            </span>
+            <span className="font-num text-[20px] font-extrabold text-[#1e1b18]">
+              {review.totalScore} / 100点
+            </span>
+          </div>
+          <p className="text-[13px] text-stone-700 mt-1.5 leading-snug">{review.summaryComment}</p>
+        </div>
+
+        {/* Score Breakdown */}
+        <div className="grid grid-cols-3 gap-1.5 text-center">
+          <div className="p-2 bg-white border border-stone-300 rounded-lg">
+            <div className="text-[11px] text-stone-600">企業評価額</div>
+            <div className="font-num text-[14px] font-extrabold text-blue-800">
+              {review.valuationScore} / 40
+            </div>
+            <div className="font-num text-[11px] text-stone-500">
+              {val.toLocaleString()}万
+            </div>
+          </div>
+          <div className="p-2 bg-white border border-stone-300 rounded-lg">
+            <div className="text-[11px] text-stone-600">市場シェア</div>
+            <div className="font-num text-[14px] font-extrabold text-emerald-800">
+              {review.shareScore} / 35
+            </div>
+            <div className="font-num text-[11px] text-stone-500">{review.marketShare}%</div>
+          </div>
+          <div className="p-2 bg-white border border-stone-300 rounded-lg">
+            <div className="text-[11px] text-stone-600">顧客評判</div>
+            <div className="font-num text-[14px] font-extrabold text-amber-700">
+              {review.reputationScore} / 25
+            </div>
+            <div className="font-num text-[11px] text-stone-500">★{review.reputation.toFixed(1)}</div>
+          </div>
+        </div>
+
+        {/* 3 Clear Branching Actions */}
+        <div className="flex flex-col gap-2 pt-1">
+          <button
+            type="button"
+            disabled={!review.ipoApproved}
+            onClick={() => onChooseExit('ipo')}
+            className="pixel-btn w-full text-left p-3.5 bg-blue-600 text-white rounded-lg"
+          >
+            <div className="text-[15px] font-extrabold">
+              {review.ipoApproved
+                ? 'IPO達成（新規株式上場・仮クリア）！'
+                : 'IPO基準未達（総合65点以上で上場承認）'}
+            </div>
+            <div className="text-[12px] text-blue-100 mt-0.5">
+              公募資金 +{Math.round(val * 0.25).toLocaleString()}万円 ／ クリア後は高速モード（約22秒）解禁！
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChooseExit('ma')}
+            className="pixel-btn w-full text-left p-3.5 bg-amber-400 text-[#1e1b18] rounded-lg"
+          >
+            <div className="text-[15px] font-extrabold">買収提示を受け入れる（M&A仮クリア）</div>
+            <div className="text-[12px] text-amber-950 mt-0.5">
+              大手からの買収提案を受諾（売却資金 +{Math.round(val * 0.4).toLocaleString()}万円）＆高速モード解禁
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={onContinueEndless}
+            className="pixel-btn w-full min-h-[44px] bg-white text-[#1e1b18] rounded-lg text-[13px] font-extrabold"
+          >
+            継続経営する（11年目以降へ・高速モード解禁）
+          </button>
+        </div>
+      </div>
+    </ModalFrame>
+  );
+}
+
 export function ExitOfferModal({
   state,
   onChooseExit,
@@ -499,13 +647,16 @@ export function ExitOfferModal({
         headerBg="#047857"
         canClose={false}
       >
-        <div className="flex flex-col items-center text-center gap-3 py-1">
+        <div className="flex flex-col items-center text-center gap-3 py-1" data-testid="clear-celebration-modal">
           <div className="text-[44px]" aria-hidden="true">
             🎉
           </div>
           <p className="text-[14px] font-bold leading-relaxed">
             {state.founderName}さんの挑戦が実を結び、歴史に名を残すスタートアップ一代記となりました！
           </p>
+          <div className="w-full p-2.5 bg-amber-50 border-2 border-[#1e1b18] rounded-lg text-[12px] font-extrabold text-amber-950">
+            クリア特典：開発フェーズを約22秒に短縮する「高速モード」が解禁されました！（画面上部で切替可）
+          </div>
           <div className="w-full grid grid-cols-2 gap-2 text-center">
             <div className="pixel-panel p-2.5 rounded-lg">
               <div className="text-[12px] text-stone-600">達成月数</div>
@@ -522,7 +673,7 @@ export function ExitOfferModal({
               onClick={onContinueEndless}
               className="pixel-btn w-full min-h-[46px] bg-blue-600 text-white rounded-lg text-[15px] font-extrabold"
             >
-              このまま会社経営を続ける
+              このまま高速モードで会社経営を続ける
             </button>
             <button
               type="button"
@@ -539,26 +690,15 @@ export function ExitOfferModal({
 
   return (
     <ModalFrame
-      title="歴史的オファーが到着！"
+      title="大手企業から大型買収（M&A）の提示！"
       subtitle={`企業評価額 ${val.toLocaleString()}万円`}
       headerBg="#0f766e"
       canClose={false}
     >
       <div className="flex flex-col gap-3">
         <p className="text-[14px] leading-relaxed">
-          ついに{state.companyName}が業界トップクラスの成長を遂げました！証券会社からのIPO（新規上場）提案と、大手企業からの大型買収（M&A）オファーが届いています。
+          {state.companyName}の躍進に注目した大手グループから、大型買収（M&A）オファーが届きました！今ここで買収を受け入れて仮クリアするか、見送って10年目12月末のIPO審査を目指すか決断してください。
         </p>
-
-        <button
-          type="button"
-          onClick={() => onChooseExit('ipo')}
-          className="pixel-btn w-full text-left p-3.5 bg-blue-600 text-white rounded-lg"
-        >
-          <div className="text-[16px] font-extrabold">IPO（新規株式上場）で鐘を鳴らす！</div>
-          <div className="text-[12px] text-blue-100 mt-0.5">
-            独立上場企業として歴史に名を刻む（公募資金 +{Math.round(val * 0.25).toLocaleString()}万円）
-          </div>
-        </button>
 
         <button
           type="button"
@@ -567,16 +707,16 @@ export function ExitOfferModal({
         >
           <div className="text-[16px] font-extrabold">大手による買収（M&A）を受け入れる</div>
           <div className="text-[12px] text-amber-950 mt-0.5">
-            巨額のイグジットを実現する（売却資金 +{Math.round(val * 0.4).toLocaleString()}万円）
+            巨額のイグジットを実現して仮クリア（売却資金 +{Math.round(val * 0.4).toLocaleString()}万円＆高速モード解禁）
           </div>
         </button>
 
         <button
           type="button"
           onClick={onContinueEndless}
-          className="pixel-btn w-full min-h-[42px] bg-white text-[#1e1b18] rounded-lg text-[13px] font-bold"
+          className="pixel-btn w-full min-h-[44px] bg-white text-[#1e1b18] rounded-lg text-[13px] font-extrabold"
         >
-          まだ見送って未上場のまま成長を続ける
+          買収を見送り、10年目12月のIPO審査を目指す
         </button>
       </div>
     </ModalFrame>

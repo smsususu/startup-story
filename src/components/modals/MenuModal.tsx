@@ -1,14 +1,16 @@
 import { useState } from 'react';
 import {
+  ANNUAL_UNLOCKS,
   COMPANY_TYPES,
   FAME_UNLOCKS,
   getSynergyLabel,
 } from '../../game/data/companyTypes';
-import { ACHIEVEMENTS } from '../../game/data/texts';
+import { ACHIEVEMENTS, HOW_TO_PLAY_SECTIONS } from '../../game/data/texts';
 import {
   exportSaveString,
   getAvailableAxisA,
   getAvailableAxisB,
+  getGameYear,
   importSaveString,
 } from '../../game/engine';
 import { Competitor, GameState } from '../../game/types';
@@ -448,14 +450,67 @@ export function MenuModal({
           </div>
         )}
 
-        {/* 5. Performance Chart, Fame Unlocks & Log */}
+        {/* 5. Performance Chart, 10-Year Annual Unlocks, Fame Unlocks, How-to-Play & Log */}
         {tab === 'chart' && (
           <div className="flex flex-col gap-3">
             <QuarterlyChartSvg records={state.history} />
 
+            {/* 10-Year Annual Unlock Schedule */}
+            <div data-testid="annual-unlocks-section">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <h3 className="text-[13px] font-extrabold whitespace-nowrap">年次アンロック（10年計画）</h3>
+                <span className="font-num text-[12px] font-bold text-blue-800 whitespace-nowrap shrink-0">
+                  現在 {getGameYear(state.month)}/10年目
+                </span>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {ANNUAL_UNLOCKS[state.companyType].map((u) => {
+                  const unlocked =
+                    getGameYear(state.month) >= u.year || state.unlockedYears.includes(u.year);
+                  return (
+                    <div
+                      key={u.id}
+                      className={`p-2.5 border-2 rounded-lg ${
+                        unlocked ? 'bg-blue-50 border-blue-700' : 'bg-white border-stone-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-extrabold">
+                          {u.year}年目：{u.title}
+                        </span>
+                        <span className="font-num text-[12px] font-bold shrink-0">
+                          {unlocked ? '解禁済み' : `${u.year}年目で解禁`}
+                        </span>
+                      </div>
+                      <div className="text-[12px] text-stone-700 mt-0.5">{u.effectSummary}</div>
+                    </div>
+                  );
+                })}
+                <div
+                  className={`p-2.5 border-2 rounded-lg ${
+                    state.month >= 120 || state.hasCleared
+                      ? 'bg-amber-50 border-amber-600'
+                      : 'bg-amber-50/40 border-amber-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-extrabold text-amber-950">
+                      10年目12月：IPO（上場）審査
+                    </span>
+                    <span className="font-num text-[12px] font-bold text-amber-900 shrink-0">
+                      仮クリア目標
+                    </span>
+                  </div>
+                  <div className="text-[12px] text-stone-700 mt-0.5">
+                    評価額・市場シェア・評判の総合評価でIPO可否を判定。達成後は高速モード（22秒）解禁！
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <h3 className="text-[13px] font-extrabold">知名度の解放要素</h3>
+                <h3 className="text-[13px] font-extrabold">知名度による先行・追加解放</h3>
                 <span className="font-num text-[12px] font-bold text-stone-700">知名度 {state.fame}</span>
               </div>
               <div className="flex flex-col gap-1.5">
@@ -478,6 +533,19 @@ export function MenuModal({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* How to Play Guide */}
+            <div data-testid="how-to-play-section">
+              <h3 className="text-[13px] font-extrabold mb-1.5">遊び方・長期経営ルール</h3>
+              <div className="flex flex-col gap-1.5">
+                {HOW_TO_PLAY_SECTIONS.map((sec) => (
+                  <div key={sec.title} className="p-2.5 bg-white border border-stone-300 rounded-lg">
+                    <div className="text-[13px] font-extrabold text-[#1e1b18]">{sec.title}</div>
+                    <p className="text-[12px] text-stone-700 leading-relaxed mt-0.5">{sec.body}</p>
+                  </div>
+                ))}
               </div>
             </div>
 

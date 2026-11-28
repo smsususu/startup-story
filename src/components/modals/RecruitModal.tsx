@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CANDIDATE_POOL, PERSONALITY_META } from '../../game/data/candidates';
 import { COMPANY_TYPES } from '../../game/data/companyTypes';
-import { getMaxMembers } from '../../game/engine';
+import { getAvailableCandidates, getGameYear, getMaxMembers } from '../../game/engine';
 import { GameState, MemberRole } from '../../game/types';
 import { PixelAvatar } from '../PixelAvatar';
 import { ModalFrame } from './ModalFrame';
@@ -17,10 +17,13 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
   const maxMembers = getMaxMembers(state);
   const isFull = state.members.length >= maxMembers;
   const [roleFilter, setRoleFilter] = useState<'all' | MemberRole>('all');
+  const currentYear = getGameYear(state.month);
 
-  const available = CANDIDATE_POOL.filter(
-    (c) => !state.recruitedIds.includes(c.id) && (roleFilter === 'all' || c.role === roleFilter),
+  const unlockedPool = getAvailableCandidates(state);
+  const available = unlockedPool.filter(
+    (c) => roleFilter === 'all' || c.role === roleFilter,
   );
+  const lockedSpecialistCount = Math.max(0, CANDIDATE_POOL.length - state.recruitedIds.length - unlockedPool.length);
 
   return (
     <ModalFrame
@@ -32,7 +35,13 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
       <div className="flex flex-col gap-3">
         {isFull && (
           <div className="p-2.5 bg-amber-50 border-2 border-amber-500 rounded-lg text-[13px] font-bold text-amber-950">
-            オフィスが満員です！知名度を上げてオフィスを拡張する（知名度30／200）と枠が増えます。
+            オフィスが満員です！知名度を上げてオフィスを拡張する（知名度60／260）と枠が増えます。
+          </div>
+        )}
+
+        {currentYear < 2 && lockedSpecialistCount > 0 && (
+          <div className="p-2.5 bg-sky-50 border border-sky-400 rounded-lg text-[12px] font-bold text-sky-950">
+            2年目突入で専門職の上位候補（+{lockedSpecialistCount}名）が採用市場に解禁されます！1年目は人件費を抑えて堅実に立ち上げましょう。
           </div>
         )}
 
@@ -62,7 +71,7 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
         </div>
 
         <div className="text-[12px] font-bold text-stone-600">
-          採用候補：{available.length}名（全{CANDIDATE_POOL.length}名中）
+          採用候補：{available.length}名（現在の解禁枠 {unlockedPool.length}名）
         </div>
 
         <div className="flex flex-col gap-2.5">

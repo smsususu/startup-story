@@ -25,6 +25,8 @@ export type ActiveModal =
   | 'quarterly'
   | 'pitch'
   | 'award'
+  | 'annual_unlock'
+  | 'ipo_review'
   | 'exit_offer'
   | 'gameover';
 
@@ -297,6 +299,35 @@ export interface AwardResult {
   comment: string;
 }
 
+export interface AnnualUnlockDef {
+  year: number;
+  id: string;
+  title: string;
+  desc: string;
+  effectSummary: string;
+}
+
+export interface AnnualUnlockNotice {
+  year: number;
+  title: string;
+  desc: string;
+  effectSummary: string;
+}
+
+export interface IpoReviewResult {
+  valuation: number;
+  valuationTarget: number;
+  valuationScore: number; // 0..40
+  marketShare: number;
+  shareScore: number; // 0..35
+  reputation: number;
+  reputationScore: number; // 0..25
+  totalScore: number; // 0..100
+  grade: 'S' | 'A' | 'B' | 'C';
+  ipoApproved: boolean;
+  summaryComment: string;
+}
+
 export interface AdPlan {
   id: string;
   name: string;
@@ -304,6 +335,7 @@ export interface AdPlan {
   customerBoost: number;
   famePerMonth: number;
   requiredFame: number;
+  requiredYear?: number;
   description: string;
 }
 
@@ -322,8 +354,8 @@ export interface GameState {
   companyName: string;
   founderName: string;
   month: number;
-  phase: GamePhase; // 改善1: 'decision' (paused) | 'developing' (45s realtime)
-  monthElapsedSec: number; // 0..45 during developing phase
+  phase: GamePhase; // 改善1: 'decision' (paused) | 'developing' (45s realtime, or 22s in fast mode)
+  monthElapsedSec: number; // 0..devDuration during developing phase
   devInterventionsLeft: number; // 改善2: max 2 per dev phase
   bugRisk: number; // 0.03..0.65 probability of release bug accident
   speed: GameSpeed;
@@ -358,6 +390,12 @@ export interface GameState {
   achievements: string[];
   seenEvents: string[];
   unlockedFameTiers: number[];
+  // 修正2: 10-year long-term progression & post-clear fast mode
+  unlockedYears: number[];
+  lastMaOfferYear: number;
+  majorCampaignActive: boolean;
+  fastModeUnlocked: boolean;
+  fastModeEnabled: boolean;
   hasCleared: boolean;
   exitType: 'ipo' | 'ma' | null;
   playthroughCount: number;
@@ -369,6 +407,8 @@ export interface GameState {
   pendingSettlement: MonthlyRecord | null;
   pendingQuarterly: MonthlyRecord[] | null;
   pendingAward: AwardResult | null;
+  pendingAnnualUnlock: AnnualUnlockNotice | null;
+  pendingIpoReview: IpoReviewResult | null;
   eventQueue: ActiveModal[];
   lastSavedAt: number;
   totalRevenueAccum: number;

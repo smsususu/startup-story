@@ -153,7 +153,7 @@ export function TitleScreen({
         </button>
 
         <div className="text-center text-[12px] text-stone-600 pt-0.5">
-          企画・開発・採用・資金調達でIPOや買収を目指そう · Enterで開始
+          10年目12月末のIPO審査を目指して会社を育てよう · Enterで開始
         </div>
       </div>
     </div>

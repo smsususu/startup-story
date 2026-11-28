@@ -1,15 +1,20 @@
 import {
   AD_PLANS,
+  ANNUAL_UNLOCKS,
   COMPANY_TYPES,
   DEV_PHASE_DURATION_SEC,
   FAME_UNLOCKS,
+  FAST_DEV_PHASE_DURATION_SEC,
+  IPO_REVIEW_MONTH,
+  MA_UNLOCK_YEAR,
   OFFICE_LEVELS,
+  STAGE_YEAR_GATES,
   evaluateSynergy,
   generateAutoProductName,
   getComboKey,
   getSynergyMultiplier,
 } from './data/companyTypes';
-import { CANDIDATE_POOL, PERSONALITY_META } from './data/candidates';
+import { CANDIDATE_POOL, PERSONALITY_META, getCandidateUnlockYear } from './data/candidates';
 import {
   createInitialCompetitors,
   getInitialNewsHeadline,
@@ -21,6 +26,7 @@ import { USER_REVIEWS } from './data/texts';
 import {
   ActiveModal,
   ActiveProject,
+  AnnualUnlockNotice,
   AwardResult,
   CompanyTypeId,
   EventChoice,
@@ -29,6 +35,7 @@ import {
   GameEvent,
   GameSpeed,
   GameState,
+  IpoReviewResult,
   Member,
   MemberRole,
   MonthlyRecord,
@@ -38,7 +45,7 @@ import {
   StockLotLevel,
 } from './types';
 
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 export const SAVE_STORAGE_KEY = 'startup_ichidaiki_save_v1';
 export const NGPLUS_STORAGE_KEY = 'startup_ichidaiki_ngplus_v1';
 
@@ -46,6 +53,41 @@ export type RngFn = () => number;
 
 export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
+}
+
+export function getGameYear(month: number): number {
+  return Math.floor(Math.max(0, month - 1) / 12) + 1;
+}
+
+export function getDevPhaseDurationSec(state: Pick<GameState, 'fastModeUnlocked' | 'fastModeEnabled'>): number {
+  return state.fastModeUnlocked && state.fastModeEnabled
+    ? FAST_DEV_PHASE_DURATION_SEC
+    : DEV_PHASE_DURATION_SEC;
+}
+
+export function isAdPlanUnlocked(state: GameState, planId: string): boolean {
+  const plan = AD_PLANS.find((a) => a.id === planId);
+  if (!plan) return false;
+  const year = getGameYear(state.month);
+  if (plan.requiredFame <= 0) return true;
+  if (state.fame >= plan.requiredFame) return true;
+  if (plan.requiredYear !== undefined && year >= plan.requiredYear) return true;
+  return false;
+}
+
+export function getAvailableCandidates(state: GameState) {
+  const year = getGameYear(state.month);
+  return CANDIDATE_POOL.filter(
+    (c) => !state.recruitedIds.includes(c.id) && getCandidateUnlockYear(c) <= year,
+  );
+}
+
+export function toggleFastMode(state: GameState): GameState {
+  if (!state.fastModeUnlocked) return state;
+  return {
+    ...state,
+    fastModeEnabled: !state.fastModeEnabled,
+  };
 }
 
 export function getInitialLoyaltyForPersonality(personality: PersonalityId, isFounder = false): number {
@@ -121,17 +163,32 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
       }))
     : [];
 
+  const month = typeof raw.month === 'number' && raw.month >= 1 ? raw.month : 1;
+  const year = getGameYear(month);
+  const fastModeUnlocked = Boolean(raw.fastModeUnlocked || raw.hasCleared);
+  const fastModeEnabled = Boolean(raw.fastModeEnabled && fastModeUnlocked);
+  const maxDevSec = fastModeUnlocked && fastModeEnabled ? FAST_DEV_PHASE_DURATION_SEC : DEV_PHASE_DURATION_SEC;
+
   const elapsed =
     typeof raw.monthElapsedSec === 'number'
-      ? clamp(raw.monthElapsedSec, 0, DEV_PHASE_DURATION_SEC)
+      ? clamp(raw.monthElapsedSec, 0, maxDevSec)
       : 0;
+
+  // Fill already-passed annual unlock years cleanly without spamming past unlock modals
+  const defaultUnlockedYears: number[] = [];
+  for (let y = 2; y <= Math.min(9, year); y++) {
+    defaultUnlockedYears.push(y);
+  }
+  const unlockedYears = Array.isArray(raw.unlockedYears)
+    ? Array.from(new Set([...raw.unlockedYears, ...defaultUnlockedYears])).sort((a, b) => a - b)
+    : defaultUnlockedYears;
 
   const migrated: GameState = {
     version: SAVE_VERSION,
     companyType,
     companyName: raw.companyName || cfg.defaultCompanyNames[0],
     founderName: raw.founderName || '創業者',
-    month: typeof raw.month === 'number' && raw.month >= 1 ? raw.month : 1,
+    month,
     phase,
     monthElapsedSec: phase === 'decision' ? 0 : elapsed,
     devInterventionsLeft:
@@ -148,9 +205,10 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
         : companyType === 'saas'
           ? 78
           : 54,
+    // Existing save stage is preserved strictly as-is (never demoted!)
     stage: raw.stage ?? 'seed',
     officeLevel: raw.officeLevel === 2 || raw.officeLevel === 3 ? raw.officeLevel : 1,
-    overseasUnlocked: !!raw.overseasUnlocked,
+    overseasUnlocked: Boolean(raw.overseasUnlocked || year >= 6),
     members,
     recruitedIds: Array.isArray(raw.recruitedIds) ? raw.recruitedIds : [],
     activeProjects,
@@ -176,10 +234,15 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     fundingRound: typeof raw.fundingRound === 'number' ? raw.fundingRound : 0,
     valuationPenalty: typeof raw.valuationPenalty === 'number' ? raw.valuationPenalty : 1.0,
     activeMilestone: raw.activeMilestone ?? null,
-    pitchAvailableMonth: typeof raw.pitchAvailableMonth === 'number' ? raw.pitchAvailableMonth : 3,
+    pitchAvailableMonth: typeof raw.pitchAvailableMonth === 'number' ? raw.pitchAvailableMonth : 6,
     achievements: Array.isArray(raw.achievements) ? raw.achievements : [],
     seenEvents: Array.isArray(raw.seenEvents) ? raw.seenEvents : [],
     unlockedFameTiers: Array.isArray(raw.unlockedFameTiers) ? raw.unlockedFameTiers : [],
+    unlockedYears,
+    lastMaOfferYear: typeof raw.lastMaOfferYear === 'number' ? raw.lastMaOfferYear : 0,
+    majorCampaignActive: Boolean(raw.majorCampaignActive || year >= 9),
+    fastModeUnlocked,
+    fastModeEnabled,
     hasCleared: !!raw.hasCleared,
     exitType: raw.exitType ?? null,
     playthroughCount: typeof raw.playthroughCount === 'number' ? raw.playthroughCount : 1,
@@ -191,6 +254,8 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     pendingSettlement: raw.pendingSettlement ?? null,
     pendingQuarterly: raw.pendingQuarterly ?? null,
     pendingAward: raw.pendingAward ?? null,
+    pendingAnnualUnlock: raw.pendingAnnualUnlock ?? null,
+    pendingIpoReview: raw.pendingIpoReview ?? null,
     eventQueue: Array.isArray(raw.eventQueue) ? raw.eventQueue : [],
     lastSavedAt: typeof raw.lastSavedAt === 'number' ? raw.lastSavedAt : Date.now(),
     totalRevenueAccum: typeof raw.totalRevenueAccum === 'number' ? raw.totalRevenueAccum : 0,
@@ -288,10 +353,15 @@ export function createInitialGameState(
     fundingRound: 0,
     valuationPenalty: 1.0,
     activeMilestone: null,
-    pitchAvailableMonth: 3,
+    pitchAvailableMonth: 6,
     achievements: [...inheritedAchievements],
     seenEvents: [],
     unlockedFameTiers: [],
+    unlockedYears: [],
+    lastMaOfferYear: 0,
+    majorCampaignActive: false,
+    fastModeUnlocked: false,
+    fastModeEnabled: false,
     hasCleared: false,
     exitType: null,
     playthroughCount,
@@ -303,12 +373,14 @@ export function createInitialGameState(
     pendingSettlement: null,
     pendingQuarterly: null,
     pendingAward: null,
+    pendingAnnualUnlock: null,
+    pendingIpoReview: null,
     eventQueue: [],
     lastSavedAt: Date.now(),
     totalRevenueAccum: 0,
     consecutiveProfitMonths: 0,
     recentLog: [
-      `${companyName.trim() || cfg.defaultCompanyNames[0]}を起業しました！判断フェーズで最初の企画を立てましょう。`,
+      `${companyName.trim() || cfg.defaultCompanyNames[0]}を起業！10年目12月末のIPO審査を目指して経営を始めましょう。`,
     ],
   };
 
@@ -321,12 +393,13 @@ export function getMaxMembers(state: GameState): number {
 }
 
 export function getMaxProjectSlots(state: GameState): number {
-  return state.stage === 'expansion' || state.stage === 'exit' ? 2 : 1;
+  return getGameYear(state.month) >= 5 || state.stage === 'expansion' || state.stage === 'exit' ? 2 : 1;
 }
 
 export function getUnlockedAxisTier(state: GameState): 0 | 1 | 2 {
-  if (state.fame >= 420 || state.overseasUnlocked) return 2;
-  if (state.fame >= 120) return 1;
+  const year = getGameYear(state.month);
+  if (year >= 6 || state.fame >= 460 || state.overseasUnlocked) return 2;
+  if (year >= 3 || state.fame >= 140) return 1;
   return 0;
 }
 
@@ -350,7 +423,10 @@ export function getMonthlyFixedCost(state: GameState): {
   const office = OFFICE_LEVELS.find((o) => o.level === state.officeLevel) ?? OFFICE_LEVELS[0];
   const ad = AD_PLANS.find((a) => a.id === state.adPlanId) ?? AD_PLANS[0];
   const salaries = state.members.reduce((sum, m) => sum + (m.isFounder ? 0 : m.salary), 0);
-  const rent = Math.round((cfg.baseRent + office.rentAdd) * state.environment.costMult);
+  // Mid/late-game operational scale cost keeps burn-rate tension alive across 10 years while Year 1 stays safe
+  const scaleOverhead =
+    state.stage === 'exit' ? 190 : state.stage === 'expansion' ? 115 : state.stage === 'growth' ? 40 : 0;
+  const rent = Math.round((cfg.baseRent + office.rentAdd + scaleOverhead) * state.environment.costMult);
   const adCost = ad.monthlyCost;
   return { salaries, rent, adCost, total: salaries + rent + adCost };
 }
@@ -502,15 +578,26 @@ export interface PitchOption {
 export function getPitchOptions(state: GameState): PitchOption[] {
   const val = calculateValuation(state);
   const cfg = COMPANY_TYPES[state.companyType];
-  const roundNames = ['プレシード', 'シード', 'シリーズA', 'シリーズB', 'シリーズC', 'プレIPO'];
+  const year = getGameYear(state.month);
+  const isLateRoundUnlocked = year >= 7;
+  const roundNames = [
+    'プレシード',
+    'シード',
+    'シリーズA',
+    'シリーズB',
+    'シリーズC',
+    'シリーズD',
+    'プレIPO',
+  ];
   const roundName = roundNames[Math.min(state.fundingRound, roundNames.length - 1)];
 
-  const smallAmt = Math.max(150, Math.round((val * 0.12) / 10) * 10);
-  const medAmt = Math.max(300, Math.round((val * 0.22) / 10) * 10);
-  const largeAmt = Math.max(500, Math.round((val * 0.34) / 10) * 10);
+  const lateBonus = isLateRoundUnlocked ? 1.45 : 1.0;
+  const smallAmt = Math.max(200, Math.round((val * 0.12 * lateBonus) / 10) * 10);
+  const medAmt = Math.max(400, Math.round((val * 0.22 * lateBonus) / 10) * 10);
+  const largeAmt = Math.max(700, Math.round((val * 0.34 * lateBonus) / 10) * 10);
 
-  const baseCust = Math.max(120, state.customers);
-  const baseRev = Math.max(100, estimateRecurringMonthlyRevenue(state));
+  const baseCust = Math.max(180, state.customers);
+  const baseRev = Math.max(120, estimateRecurringMonthlyRevenue(state));
 
   return [
     {
@@ -522,45 +609,47 @@ export function getPitchOptions(state: GameState): PitchOption[] {
     },
     {
       id: 'small',
-      label: `控えめ調達（+${smallAmt}万円）`,
+      label: `控えめ調達（+${smallAmt.toLocaleString()}万円）`,
       amount: smallAmt,
       milestone: {
-        description: `4ヶ月以内に${cfg.customerLabel}${Math.round(baseCust * 1.45).toLocaleString()}${cfg.customerUnit}突破`,
+        description: `6ヶ月以内に${cfg.customerLabel}${Math.round(baseCust * 1.4).toLocaleString()}${cfg.customerUnit}突破`,
         targetType: 'customers',
-        targetValue: Math.round(baseCust * 1.45),
-        deadlineMonth: state.month + 4,
-        rewardFame: 20,
+        targetValue: Math.round(baseCust * 1.4),
+        deadlineMonth: state.month + 6,
+        rewardFame: 22,
         roundName,
       },
       desc: '無理のない成長目標で安全にランウェイを延長します。',
     },
     {
       id: 'medium',
-      label: `標準調達（+${medAmt}万円）`,
+      label: `${isLateRoundUnlocked ? '大型成長' : '標準'}調達（+${medAmt.toLocaleString()}万円）`,
       amount: medAmt,
       milestone: {
-        description: `4ヶ月以内に月商${Math.round(baseRev * 1.7 + 120).toLocaleString()}万円を達成`,
+        description: `6ヶ月以内に月商${Math.round(baseRev * 1.65 + 140).toLocaleString()}万円を達成`,
         targetType: 'revenue',
-        targetValue: Math.round(baseRev * 1.7 + 120),
-        deadlineMonth: state.month + 4,
-        rewardFame: 35,
+        targetValue: Math.round(baseRev * 1.65 + 140),
+        deadlineMonth: state.month + 6,
+        rewardFame: 38,
         roundName,
       },
-      desc: '採用や広告を強化してPMF・急成長を一気に狙う王道プラン。',
+      desc: '採用や広告を強化して長期スケールを狙う王道プラン。',
     },
     {
       id: 'large',
-      label: `大型調達（+${largeAmt}万円）`,
+      label: `${isLateRoundUnlocked ? 'プレIPO特大' : '大型'}調達（+${largeAmt.toLocaleString()}万円）`,
       amount: largeAmt,
       milestone: {
-        description: `4ヶ月以内に月商${Math.round(baseRev * 2.25 + 240).toLocaleString()}万円を達成`,
+        description: `6ヶ月以内に月商${Math.round(baseRev * 2.15 + 280).toLocaleString()}万円を達成`,
         targetType: 'revenue',
-        targetValue: Math.round(baseRev * 2.25 + 240),
-        deadlineMonth: state.month + 4,
-        rewardFame: 55,
+        targetValue: Math.round(baseRev * 2.15 + 280),
+        deadlineMonth: state.month + 6,
+        rewardFame: 60,
         roundName,
       },
-      desc: '巨額の軍資金を獲得！ただし投資家の期待も高く未達時は次回評価減。',
+      desc: isLateRoundUnlocked
+        ? '7年目解禁の大型ラウンド！巨額資金で10年末IPOへ一気に勝負をかけます。'
+        : '巨額の軍資金を獲得！ただし投資家の期待も高く未達時は次回評価減。',
     },
   ];
 }
@@ -729,7 +818,8 @@ export function useDevIntervention(state: GameState, kind: 'snack' | 'bugfix'): 
 export function skipDevelopmentPhase(state: GameState, rng: RngFn = Math.random): GameState {
   if (state.phase !== 'developing') return state;
   let current = state;
-  const remainingSimSec = Math.max(0.5, DEV_PHASE_DURATION_SEC - current.monthElapsedSec + 1);
+  const devDuration = getDevPhaseDurationSec(current);
+  const remainingSimSec = Math.max(0.5, devDuration - current.monthElapsedSec + 1);
   // Step cleanly through remaining simulation (avoid blocking mid-dev event during explicit skip)
   current = {
     ...current,
@@ -832,8 +922,9 @@ export function completeProjectRelease(
     }
   }
 
+  const campaignMult = state.majorCampaignActive ? 1.2 : 1.0;
   const baseDemand =
-    (65 + quality * 1.45 + appeal * 1.35 + state.fame * 0.7) *
+    (65 + quality * 1.4 + appeal * 1.3 + state.fame * 0.6) *
     synergyMult *
     trendMult *
     repeatMult *
@@ -841,7 +932,8 @@ export function completeProjectRelease(
     sellerBonus *
     buzzMult *
     state.environment.customerMult *
-    overseasMult;
+    overseasMult *
+    campaignMult;
 
   let newCustomers = Math.max(18, Math.round(baseDemand));
 
@@ -1035,17 +1127,56 @@ export function applyFameUnlocks(state: GameState): GameState {
   };
 }
 
+export function evaluateIpoReview(state: GameState): IpoReviewResult {
+  const cfg = COMPANY_TYPES[state.companyType];
+  const valuation = calculateValuation(state);
+  const valuationTarget = cfg.exitValuationTarget;
+
+  const valuationScore = clamp(Math.round((valuation / valuationTarget) * 40), 0, 40);
+  const shareScore = clamp(Math.round((state.playerMarketShare / 35) * 35), 0, 35);
+  const reputationScore = clamp(Math.round(((state.reputation - 2.0) / 2.5) * 25), 0, 25);
+  const totalScore = clamp(valuationScore + shareScore + reputationScore, 0, 100);
+
+  const grade: 'S' | 'A' | 'B' | 'C' =
+    totalScore >= 85 ? 'S' : totalScore >= 65 ? 'A' : totalScore >= 45 ? 'B' : 'C';
+  const ipoApproved = totalScore >= 65;
+
+  const summaryComment = ipoApproved
+    ? grade === 'S'
+      ? '圧巻の評価額・市場シェア・評判！証券取引所の全審査員が絶賛し、歴史的なIPO上場が承認されました！'
+      : '10年間の着実な成長が高く評価され、念願の新規株式上場（IPO）が正式に承認されました！'
+    : '上場基準（総合65点）まであと一歩届きませんでした…大手からの買収提示を受け入れるか、このまま未上場で継続経営してさらなる成長を目指しましょう！';
+
+  return {
+    valuation,
+    valuationTarget,
+    valuationScore,
+    marketShare: state.playerMarketShare,
+    shareScore,
+    reputation: state.reputation,
+    reputationScore,
+    totalScore,
+    grade,
+    ipoApproved,
+    summaryComment,
+  };
+}
+
 export function evaluateStageAndAchievements(state: GameState): GameState {
   const cfg = COMPANY_TYPES[state.companyType];
   let stage = state.stage;
+  const year = getGameYear(state.month);
   const logs = [...state.recentLog];
   const lastRev =
     state.history.length > 0
       ? state.history[state.history.length - 1].revenue
       : estimateRecurringMonthlyRevenue(state);
+  const bestRev = Math.max(lastRev, estimateRecurringMonthlyRevenue(state));
 
+  // Forward-only stage progression with Year Gates (2Y=PMF, 4Y=Growth, 6Y=Expansion); existing stages NEVER demote!
   if (
     stage === 'seed' &&
+    year >= STAGE_YEAR_GATES.pmf &&
     state.retentionRate >= cfg.pmfRetentionTarget &&
     state.customers >= cfg.pmfCustomerTarget
   ) {
@@ -1054,17 +1185,21 @@ export function evaluateStageAndAchievements(state: GameState): GameState {
   }
   if (
     stage === 'pmf' &&
-    (lastRev >= cfg.growthRevenueTarget || estimateRecurringMonthlyRevenue(state) >= cfg.growthRevenueTarget)
+    year >= STAGE_YEAR_GATES.growth &&
+    bestRev >= cfg.growthRevenueTarget &&
+    state.playerMarketShare >= 18
   ) {
     stage = 'growth';
     logs.unshift('【ステージ昇格】急成長フェーズ突入！注目度と評価額が大幅アップ！');
   }
   if (
     stage === 'growth' &&
-    (lastRev >= cfg.expansionRevenueTarget || estimateRecurringMonthlyRevenue(state) >= cfg.expansionRevenueTarget)
+    year >= STAGE_YEAR_GATES.expansion &&
+    bestRev >= cfg.expansionRevenueTarget &&
+    state.playerMarketShare >= 28
   ) {
     stage = 'expansion';
-    logs.unshift('【ステージ昇格】拡大期突入！2ライン並行運営（同時2企画）が解放されました！');
+    logs.unshift('【ステージ昇格】拡大期突入！本格スケール体制で10年目IPO審査を目指そう！');
   }
 
   const ach = new Set(state.achievements);
@@ -1344,12 +1479,21 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
 
   let pendingQuarterly: MonthlyRecord[] | null = state.pendingQuarterly;
   let pendingAward: AwardResult | null = state.pendingAward;
+  let pendingAnnualUnlock: AnnualUnlockNotice | null = state.pendingAnnualUnlock;
+  let pendingIpoReview: IpoReviewResult | null = state.pendingIpoReview;
   let cashAfterBonus = endingCash;
   let pitchAvailableMonth = state.pitchAvailableMonth;
+  let overseasUnlocked = state.overseasUnlocked;
+  let majorCampaignActive = state.majorCampaignActive;
+  let lastMaOfferYear = state.lastMaOfferYear;
+  let fastModeUnlocked = state.fastModeUnlocked;
+  const unlockedYears = [...state.unlockedYears];
 
   if (state.month % 3 === 0) {
     pendingQuarterly = newHistory.slice(-3);
     queue.push('quarterly');
+  }
+  if (state.month % 6 === 0) {
     pitchAvailableMonth = nextMonth;
     queue.push('pitch');
   }
@@ -1361,25 +1505,60 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     fame += award.fameGain;
     if (award.won) achievements.add('award_winner');
     queue.push('award');
+
+    const nextYear = getGameYear(nextMonth);
+    if (nextYear >= 2 && nextYear <= 9 && !unlockedYears.includes(nextYear)) {
+      const unlockDef = ANNUAL_UNLOCKS[state.companyType].find((u) => u.year === nextYear);
+      if (unlockDef) {
+        unlockedYears.push(nextYear);
+        if (nextYear === 6) {
+          overseasUnlocked = true;
+        }
+        if (nextYear === 9) {
+          majorCampaignActive = true;
+          fame += 60;
+        }
+        pendingAnnualUnlock = {
+          year: unlockDef.year,
+          title: unlockDef.title,
+          desc: unlockDef.desc,
+          effectSummary: unlockDef.effectSummary,
+        };
+        logs.unshift(`【${nextYear}年目解禁】${unlockDef.title}`);
+        queue.push('annual_unlock');
+      }
+    }
   }
 
-  // Check exit offer
+  // Evaluate 10th-Year December IPO Review (Month 120 ONLY!) & Year 8+ M&A Offer
   const tempStateForVal: GameState = {
     ...state,
     month: nextMonth,
     cash: cashAfterBonus,
     customers: retainedCustomers,
     fame,
+    overseasUnlocked,
+    majorCampaignActive,
     playerMarketShare: shareResult.playerShare,
     history: newHistory,
     valuationPenalty,
   };
   const val = calculateValuation(tempStateForVal);
-  if (
+  const currentYear = getGameYear(state.month);
+
+  if (state.month === IPO_REVIEW_MONTH && !state.hasCleared) {
+    pendingIpoReview = evaluateIpoReview(tempStateForVal);
+    fastModeUnlocked = true;
+    queue.push('ipo_review');
+  } else if (
     !state.hasCleared &&
+    currentYear >= MA_UNLOCK_YEAR &&
+    state.month < IPO_REVIEW_MONTH &&
+    lastMaOfferYear < currentYear &&
     (state.stage === 'expansion' || state.stage === 'growth') &&
-    val >= cfg.exitValuationTarget
+    val >= cfg.exitValuationTarget * 0.65
   ) {
+    lastMaOfferYear = currentYear;
     queue.push('exit_offer');
   }
 
@@ -1408,6 +1587,11 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     cash: cashAfterBonus,
     customers: retainedCustomers,
     fame,
+    overseasUnlocked,
+    majorCampaignActive,
+    unlockedYears,
+    lastMaOfferYear,
+    fastModeUnlocked,
     members: updatedMembers,
     competitors: shareResult.competitors,
     playerMarketShare: shareResult.playerShare,
@@ -1425,6 +1609,8 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     pendingSettlement: record,
     pendingQuarterly,
     pendingAward,
+    pendingAnnualUnlock,
+    pendingIpoReview,
     pendingEvent,
     totalRevenueAccum: state.totalRevenueAccum + recurringRevenue,
     consecutiveProfitMonths: netProfit > 0 ? state.consecutiveProfitMonths + 1 : 0,
@@ -1492,12 +1678,15 @@ export function advanceSimulation(
           return sum + m.skill * pm.qualityBonus * fatigueFactor;
         }, 0) / Math.max(1, team.length);
 
-      // Tuned to finish in ~40-45 sim seconds at 1x speed (matching DEV_PHASE_DURATION_SEC = 45)
+      // Tuned to finish in ~40-45 sim seconds normally, or ~20-22s in post-clear Fast Mode!
+      const devDuration = getDevPhaseDurationSec(nextState);
+      const fastModeScale = DEV_PHASE_DURATION_SEC / devDuration;
       const crunchBoost = proj.deathMarch ? 1.25 : 1.0;
       const progressPerSec =
         (1.65 + avgSpeed / 65) *
         (team.length >= 3 ? 1.15 : team.length === 2 ? 1.06 : 0.96) *
-        crunchBoost;
+        crunchBoost *
+        fastModeScale;
       const deltaProg = progressPerSec * simSec;
       const newProg = Math.min(100, proj.progress + deltaProg);
 
@@ -1519,7 +1708,7 @@ export function advanceSimulation(
         }
       }
 
-      if (updated.progress >= 100 || nextState.monthElapsedSec >= DEV_PHASE_DURATION_SEC) {
+      if (updated.progress >= 100 || nextState.monthElapsedSec >= devDuration) {
         completedProjects.push({ ...updated, progress: 100 });
       } else {
         updatedProjects.push(updated);
@@ -1546,10 +1735,11 @@ export function advanceSimulation(
     }
   }
 
-  // When dev phase finishes (all projects completed or 45s reached), run Monthly Settlement & return to Decision Phase
+  // When dev phase finishes (all projects completed or devDuration reached), run Monthly Settlement & return to Decision Phase
+  const devDurationEnd = getDevPhaseDurationSec(nextState);
   if (
     nextState.activeProjects.length === 0 ||
-    nextState.monthElapsedSec >= DEV_PHASE_DURATION_SEC
+    nextState.monthElapsedSec >= devDurationEnd
   ) {
     nextState = processMonthlySettlement(nextState, rng);
   }
@@ -1707,14 +1897,18 @@ export function resolveEventChoice(
 
 export function closeCurrentModal(state: GameState): GameState {
   const [nextQueued, ...restQueue] = state.eventQueue;
+  const unlockFastOnClose = state.activeModal === 'ipo_review';
   return {
     ...state,
+    fastModeUnlocked: state.fastModeUnlocked || unlockFastOnClose,
     pendingEvent: state.activeModal === 'event' ? null : state.pendingEvent,
     pendingEventOutcome: state.activeModal === 'event' ? null : state.pendingEventOutcome,
     pendingRelease: state.activeModal === 'release' ? null : state.pendingRelease,
     pendingSettlement: state.activeModal === 'settlement' ? null : state.pendingSettlement,
     pendingQuarterly: state.activeModal === 'quarterly' ? null : state.pendingQuarterly,
     pendingAward: state.activeModal === 'award' ? null : state.pendingAward,
+    pendingAnnualUnlock: state.activeModal === 'annual_unlock' ? null : state.pendingAnnualUnlock,
+    pendingIpoReview: state.activeModal === 'ipo_review' ? null : state.pendingIpoReview,
     activeModal: nextQueued ?? null,
     eventQueue: restQueue,
   };
@@ -1828,7 +2022,7 @@ export function executePitch(state: GameState, optionId: PitchOption['id']): Gam
   if (option.id === 'skip') {
     return closeCurrentModal({
       ...state,
-      pitchAvailableMonth: state.month + 3,
+      pitchAvailableMonth: state.month + 6,
       recentLog: ['今回の資金調達は見送りました。', ...state.recentLog.slice(0, 14)],
     });
   }
@@ -1838,10 +2032,10 @@ export function executePitch(state: GameState, optionId: PitchOption['id']): Gam
     cash: state.cash + option.amount,
     fundingRound: state.fundingRound + 1,
     activeMilestone: option.milestone,
-    pitchAvailableMonth: state.month + 3,
+    pitchAvailableMonth: state.month + 6,
     fame: state.fame + 10,
     recentLog: [
-      `【資金調達】${option.amount}万円を調達！目標：${option.milestone?.description}`,
+      `【資金調達】${option.amount.toLocaleString()}万円を調達！目標：${option.milestone?.description}`,
       ...state.recentLog.slice(0, 14),
     ],
   };
@@ -1858,12 +2052,17 @@ export function executeExit(state: GameState, exitType: 'ipo' | 'ma'): GameState
     stage: 'exit',
     hasCleared: true,
     exitType,
+    fastModeUnlocked: true,
+    fastModeEnabled: true,
+    activeModal: 'exit_offer',
+    pendingIpoReview: null,
+    eventQueue: [],
     cash: state.cash + bonusCash,
     fame: state.fame + 120,
     recentLog: [
       exitType === 'ipo'
-        ? `🎉 念願のIPO（新規株式上場）を達成！時価総額${val.toLocaleString()}万円！`
-        : `🎉 大手企業による買収（M&A）が成立！評価額${val.toLocaleString()}万円！`,
+        ? `🎉 念願のIPO（新規株式上場）を達成！高速モード（約22秒）が解禁されました！`
+        : `🎉 大手企業による買収（M&A）が成立！高速モード（約22秒）が解禁されました！`,
       ...state.recentLog.slice(0, 14),
     ],
   };
@@ -1913,7 +2112,7 @@ export function applyOfflineTimeCompensation(
   if (elapsedSec < 1) {
     return { ...state, lastSavedAt: nowMs };
   }
-  const maxRealSec = DEV_PHASE_DURATION_SEC / state.speed;
+  const maxRealSec = getDevPhaseDurationSec(state) / state.speed;
   const cappedSec = Math.min(elapsedSec, maxRealSec);
 
   let current = state;
@@ -1937,6 +2136,7 @@ export function getNextGuideAction(state: GameState): {
 } {
   const runway = calculateRunway(state);
   const maxMembers = getMaxMembers(state);
+  const year = getGameYear(state.month);
   const lowLoyalty = state.members.find((m) => !m.isFounder && m.loyalty <= 35 && m.restingMonths === 0);
   const tiredMember = state.members.find((m) => !m.isFounder && m.fatigue >= 72 && m.restingMonths === 0);
 
@@ -1966,11 +2166,21 @@ export function getNextGuideAction(state: GameState): {
     };
   }
   if (state.activeProjects.length === 0) {
+    if (state.products.length === 0) {
+      return {
+        text: '10年末IPOを目指し、最初の企画で開発スタート！',
+        targetDock: 'plan',
+      };
+    }
+    if (year === 10 && !state.hasCleared) {
+      const leftMonths = Math.max(1, IPO_REVIEW_MONTH - state.month + 1);
+      return {
+        text: `最終10年目！IPO審査まであと${leftMonths}ヶ月・企画しよう`,
+        targetDock: 'plan',
+      };
+    }
     return {
-      text:
-        state.products.length === 0
-          ? '判断中：最初の企画で開発スタート！'
-          : '判断中：今月の企画を決めて開発開始！',
+      text: `${year}年目の経営判断：今月の企画を決めて開発開始！`,
       targetDock: 'plan',
     };
   }
@@ -1981,7 +2191,7 @@ export function getNextGuideAction(state: GameState): {
       urgent: true,
     };
   }
-  if (state.members.length < Math.min(3, maxMembers) && state.cash >= 160) {
+  if (state.members.length < Math.min(3, maxMembers) && state.cash >= 220) {
     return {
       text: '仲間を採用して開発力を上げよう！',
       targetDock: 'recruit',

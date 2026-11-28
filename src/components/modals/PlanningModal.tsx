@@ -8,6 +8,7 @@ import {
 import {
   getAvailableAxisA,
   getAvailableAxisB,
+  getDevPhaseDurationSec,
   getMaxProjectSlots,
   getRepetitionDecay,
 } from '../../game/engine';
@@ -36,6 +37,7 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
   const availA = useMemo(() => getAvailableAxisA(state), [state]);
   const availB = useMemo(() => getAvailableAxisB(state), [state]);
   const maxSlots = getMaxProjectSlots(state);
+  const devDuration = getDevPhaseDurationSec(state);
 
   const openSlot = [0, 1].find(
     (idx) => idx < maxSlots && !state.activeProjects.some((p) => p.slotIndex === idx),
@@ -120,8 +122,8 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
               style={{ backgroundColor: cfg.accentColor }}
             >
               {ecDeposit > 0
-                ? `手付${ecDeposit}万円で開発スタート！`
-                : '開発スタート！（約45秒）'}
+                ? `手付${ecDeposit}万円で開発スタート！（約${devDuration}秒）`
+                : `開発スタート！（約${devDuration}秒）`}
             </button>
             {canQueueSecond && (
               <button
@@ -140,7 +142,7 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
       <div className="flex flex-col gap-4">
         {openSlot === undefined && (
           <div className="p-3 bg-amber-50 border-2 border-amber-500 rounded-lg text-[13px] font-bold text-amber-950">
-            すべての開発枠が稼働中です。進行中のリリースを待つか、拡大期ステージ到達で2枠目が解放されます！
+            すべての開発枠が稼働中です。進行中のリリースを待つか、5年目突入（または拡大期到達）で2枠目が解放されます！
           </div>
         )}
 

@@ -12,9 +12,11 @@ import { StatusBar } from './components/StatusBar';
 import { TitleScreen } from './components/TitleScreen';
 import {
   AnnualAwardModal,
+  AnnualUnlockModal,
   ChoiceEventModal,
   ExitOfferModal,
   GameOverModal,
+  IpoReviewModal,
   MonthlySettlementModal,
   PitchModal,
   QuarterlyReportModal,
@@ -47,6 +49,7 @@ import {
   setGameSpeed,
   skipDevelopmentPhase,
   startProject,
+  toggleFastMode,
   useDevIntervention,
 } from './game/engine';
 import { sound } from './game/sound';
@@ -310,6 +313,11 @@ export default function App() {
     commitState((prev) => setGameSpeed(prev, speed));
   };
 
+  const handleToggleFastMode = () => {
+    sound.click();
+    commitState((prev) => toggleFastMode(prev));
+  };
+
   const handleStartProject = (params: {
     slotIndex: number;
     name: string;
@@ -487,6 +495,7 @@ export default function App() {
               state={game}
               muted={muted}
               onChangeSpeed={handleChangeSpeed}
+              onToggleFastMode={handleToggleFastMode}
               onToggleMute={handleToggleMute}
             />
 
@@ -583,6 +592,18 @@ export default function App() {
 
             {game.activeModal === 'award' && (
               <AnnualAwardModal state={game} onClose={handleCloseModal} />
+            )}
+
+            {game.activeModal === 'annual_unlock' && (
+              <AnnualUnlockModal state={game} onClose={handleCloseModal} />
+            )}
+
+            {game.activeModal === 'ipo_review' && (
+              <IpoReviewModal
+                state={game}
+                onChooseExit={handleChooseExit}
+                onContinueEndless={handleCloseModal}
+              />
             )}
 
             {game.activeModal === 'exit_offer' && (

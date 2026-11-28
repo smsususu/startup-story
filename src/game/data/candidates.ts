@@ -48,7 +48,11 @@ export const PERSONALITY_META: Record<
   },
 };
 
-// 36 distinct candidates (12 makers, 12 presenters, 12 sellers)
+export function getCandidateUnlockYear(c: CandidateTemplate): number {
+  return c.salary > 45 ? 2 : 1;
+}
+
+// 36 distinct candidates (12 makers, 12 presenters, 12 sellers; Year 1 = 17 affordable, Year 2+ unlocks 19 senior specialists)
 export const CANDIDATE_POOL: CandidateTemplate[] = [
   // === MAKER (作る人) x 12 ===
   {

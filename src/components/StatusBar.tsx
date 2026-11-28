@@ -1,10 +1,11 @@
 import { Volume2, VolumeX } from 'lucide-react';
-import { COMPANY_TYPES, DEV_PHASE_DURATION_SEC } from '../game/data/companyTypes';
+import { COMPANY_TYPES } from '../game/data/companyTypes';
 import { STAGE_META } from '../game/data/texts';
 import {
   calculateMoMGrowthRate,
   calculateRunway,
   calculateValuation,
+  getDevPhaseDurationSec,
   getMilestoneProgressPct,
 } from '../game/engine';
 import { GameSpeed, GameState } from '../game/types';
@@ -13,10 +14,17 @@ interface StatusBarProps {
   state: GameState;
   muted: boolean;
   onChangeSpeed: (speed: GameSpeed) => void;
+  onToggleFastMode?: () => void;
   onToggleMute: () => void;
 }
 
-export function StatusBar({ state, muted, onChangeSpeed, onToggleMute }: StatusBarProps) {
+export function StatusBar({
+  state,
+  muted,
+  onChangeSpeed,
+  onToggleFastMode,
+  onToggleMute,
+}: StatusBarProps) {
   const cfg = COMPANY_TYPES[state.companyType];
   const runway = calculateRunway(state);
   const stageInfo = STAGE_META[state.stage] ?? STAGE_META.seed;
@@ -31,12 +39,13 @@ export function StatusBar({ state, muted, onChangeSpeed, onToggleMute }: StatusB
   const isRunwayDanger = !runway.isProfitable && runway.months !== null && runway.months < 3;
   const isRunwayWarn = !runway.isProfitable && runway.months !== null && runway.months >= 3 && runway.months < 5;
 
-  const remainingDevSec = Math.max(0, Math.ceil(DEV_PHASE_DURATION_SEC - state.monthElapsedSec));
+  const devDuration = getDevPhaseDurationSec(state);
+  const remainingDevSec = Math.max(0, Math.ceil(devDuration - state.monthElapsedSec));
   const isDeveloping = state.phase === 'developing';
 
   return (
     <header className="bg-[#fdfbf7] border-b-2 border-[#1e1b18] px-2.5 pt-2 pb-1.5 shrink-0 select-none">
-      {/* Row 1: Company Name, Stage, Date, Speed & Mute */}
+      {/* Row 1: Company Name, Stage, Date, Speed, Fast Mode & Mute */}
       <div className="flex items-center justify-between gap-1.5 pb-1.5 border-b border-stone-200">
         <div className="min-w-0 flex items-center gap-1.5">
           <span
@@ -53,7 +62,26 @@ export function StatusBar({ state, muted, onChangeSpeed, onToggleMute }: StatusB
         <div className="flex items-center gap-1 shrink-0">
           <span className="font-num text-[12px] font-bold text-stone-700 mr-0.5 whitespace-nowrap">
             {year}年{monthInYear}月
+            {year <= 10 && <span className="text-[10px] text-stone-500">/10年</span>}
           </span>
+
+          {/* Post-clear Fast Mode toggle (22s dev phase) */}
+          {state.fastModeUnlocked && onToggleFastMode && (
+            <button
+              type="button"
+              data-testid="fast-mode-toggle"
+              onClick={onToggleFastMode}
+              aria-pressed={state.fastModeEnabled}
+              title="クリア後特典：開発フェーズを約22秒に短縮"
+              className={`min-h-[28px] px-1.5 border-2 border-[#1e1b18] rounded text-[11px] font-extrabold transition-colors whitespace-nowrap ${
+                state.fastModeEnabled
+                  ? 'bg-amber-400 text-[#1e1b18]'
+                  : 'bg-white text-stone-700 hover:bg-stone-100'
+              }`}
+            >
+              高速{state.fastModeEnabled ? 'ON' : ''}
+            </button>
+          )}
 
           {/* Speed selector (1x / 2x / 4x) */}
           <div className="flex border-2 border-[#1e1b18] rounded overflow-hidden" role="group" aria-label="進行速度">
@@ -64,7 +92,7 @@ export function StatusBar({ state, muted, onChangeSpeed, onToggleMute }: StatusB
                 onClick={() => onChangeSpeed(spd)}
                 aria-label={`${spd}倍速`}
                 aria-pressed={state.speed === spd}
-                className={`min-w-[28px] min-h-[28px] text-[12px] font-num font-bold transition-colors ${
+                className={`min-w-[26px] min-h-[28px] text-[12px] font-num font-bold transition-colors ${
                   state.speed === spd
                     ? 'bg-[#1e1b18] text-amber-300'
                     : 'bg-white text-stone-700 hover:bg-stone-100'
@@ -100,7 +128,9 @@ export function StatusBar({ state, muted, onChangeSpeed, onToggleMute }: StatusB
             {isDeveloping ? '開発中' : '判断フェーズ'}
           </span>
           <span className="font-num font-bold text-stone-700 truncate">
-            {isDeveloping ? `残り約${remainingDevSec}秒` : '時間停止中（企画・経営判断）'}
+            {isDeveloping
+              ? `残り約${remainingDevSec}秒${state.fastModeUnlocked && state.fastModeEnabled ? '(高速)' : ''}`
+              : '時間停止中（企画・経営判断）'}
           </span>
         </div>
 

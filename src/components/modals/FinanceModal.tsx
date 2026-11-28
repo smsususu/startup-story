@@ -8,6 +8,7 @@ import {
   getMilestoneProgressPct,
   getMonthlyFixedCost,
   getPitchOptions,
+  isAdPlanUnlocked,
 } from '../../game/engine';
 import { GameState } from '../../game/types';
 import { ModalFrame } from './ModalFrame';
@@ -93,8 +94,11 @@ export function FinanceModal({
         <section className="flex flex-col gap-2">
           <h3 className="text-[14px] font-extrabold">広告プラン設定（毎月自動出稿）</h3>
           {AD_PLANS.map((plan) => {
-            const locked = state.fame < plan.requiredFame;
+            const locked = !isAdPlanUnlocked(state, plan.id);
             const active = state.adPlanId === plan.id;
+            const unlockLabel = plan.requiredYear
+              ? `${plan.requiredYear}年目 or 知名度${plan.requiredFame}`
+              : `知名度${plan.requiredFame}で解放`;
             return (
               <button
                 key={plan.id}
@@ -114,8 +118,8 @@ export function FinanceModal({
                     {active ? '● ' : ''}
                     {plan.name}
                   </span>
-                  <span className="font-num text-[13px] font-bold shrink-0">
-                    {locked ? `知名度${plan.requiredFame}で解放` : `${plan.monthlyCost}万円/月`}
+                  <span className="font-num text-[12px] font-bold shrink-0">
+                    {locked ? unlockLabel : `${plan.monthlyCost}万円/月`}
                   </span>
                 </div>
                 <div className="text-[12px] text-stone-700 mt-0.5">{plan.description}</div>
@@ -182,7 +186,7 @@ export function FinanceModal({
             </div>
           ) : (
             <div className="p-3 bg-stone-100 border border-stone-300 rounded-lg text-[13px] text-stone-700">
-              次のピッチ機会は <strong className="font-num">{state.pitchAvailableMonth}ヶ月目</strong> に発生します（約3ヶ月ごと）。
+              次のピッチ機会は <strong className="font-num">{state.pitchAvailableMonth}ヶ月目</strong> に発生します（約6ヶ月ごと・7年目以降は大型ラウンド解禁）。
             </div>
           )}
         </section>

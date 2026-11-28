@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
-import { COMPANY_TYPES, DEV_PHASE_DURATION_SEC } from '../game/data/companyTypes';
+import { useEffect, useRef, useState } from 'react';
+import { COMPANY_TYPES } from '../game/data/companyTypes';
 import { SPEECH_BUBBLES } from '../game/data/texts';
+import { getDevPhaseDurationSec } from '../game/engine';
 import { CharPose, drawDeskStation, drawOfficeBackdrop, getCharacterSprite } from '../game/pixelArt';
 import { ActiveProject, GameState, Member } from '../game/types';
 
@@ -28,6 +29,14 @@ interface ActorRuntime {
   bubbleDanger: boolean;
 }
 
+interface HtmlSpeechBubble {
+  id: string;
+  text: string;
+  danger: boolean;
+  leftPct: number;
+  topPct: number;
+}
+
 interface SparkParticle {
   x: number;
   y: number;
@@ -40,6 +49,15 @@ interface SparkParticle {
 
 // Logical width fixed at 240px for crisp 16-bit integer-like pixel density; height adapts to fill viewport cleanly
 const LOGICAL_W = 240;
+
+function computeBubbleCoords(actor: ActorRuntime, logicalH: number): { leftPct: number; topPct: number } {
+  const rawLeftPct = ((actor.x + 16) / LOGICAL_W) * 100;
+  const rawTopPct = ((actor.y - 2) / Math.max(1, logicalH)) * 100;
+  return {
+    leftPct: Math.max(24, Math.min(76, rawLeftPct)),
+    topPct: Math.max(14, Math.min(80, rawTopPct)),
+  };
+}
 
 function getDeskCoords(officeLevel: 1 | 2 | 3, logicalH: number): { x: number; y: number }[] {
   const row1Y = 96;
@@ -88,6 +106,9 @@ export function OfficeCanvas({
   const stateRef = useRef<GameState>(state);
   const actorsRef = useRef<Map<string, ActorRuntime>>(new Map());
   const particlesRef = useRef<SparkParticle[]>([]);
+  const bubbleDomMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const bubbleSigRef = useRef<string>('');
+  const [activeBubbles, setActiveBubbles] = useState<HtmlSpeechBubble[]>([]);
   const tickRef = useRef(0);
   const nextBubbleCooldownRef = useRef<number>(95); // fires quickly (~1.5s) after dev starts, then every 3-5s
 
@@ -244,8 +265,9 @@ export function OfficeCanvas({
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, LOGICAL_W, logicalH);
 
+      const devDurationSec = getDevPhaseDurationSec(cur);
       const monthRatio = isDeveloping
-        ? Math.min(1, cur.monthElapsedSec / DEV_PHASE_DURATION_SEC)
+        ? Math.min(1, cur.monthElapsedSec / devDurationSec)
         : 0.15;
       drawOfficeBackdrop(ctx, LOGICAL_W, logicalH, cur.companyType, cur.officeLevel, monthRatio, tick);
 
@@ -407,21 +429,29 @@ export function OfficeCanvas({
         ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
       }
 
-      // Speech bubble overlay on top of everything (Red alert styling when loyalty is low / dissatisfied!)
+      // Sync crisp HTML overlay speech bubbles (no low-res Canvas2D text)
+      const nextHtmlBubbles: HtmlSpeechBubble[] = [];
+      let sig = '';
       for (const actor of actors) {
         if (!actor.bubbleText) continue;
-        ctx.font = 'bold 8px sans-serif';
-        const text = actor.bubbleText;
-        const tw = Math.min(148, Math.max(52, ctx.measureText(text).width + 10));
-        const bx = Math.max(4, Math.min(LOGICAL_W - tw - 4, Math.round(actor.x + 16 - tw / 2)));
-        const by = Math.max(4, Math.round(actor.y - 16));
-
-        ctx.fillStyle = actor.bubbleDanger ? '#991b1b' : '#1e1b18';
-        ctx.fillRect(bx - 1, by - 1, tw + 2, 15);
-        ctx.fillStyle = actor.bubbleDanger ? '#fee2e2' : '#fffef9';
-        ctx.fillRect(bx, by, tw, 13);
-        ctx.fillStyle = actor.bubbleDanger ? '#991b1b' : '#1e1b18';
-        ctx.fillText(text, bx + 5, by + 9, tw - 10);
+        const coords = computeBubbleCoords(actor, logicalH);
+        nextHtmlBubbles.push({
+          id: actor.id,
+          text: actor.bubbleText,
+          danger: actor.bubbleDanger,
+          leftPct: coords.leftPct,
+          topPct: coords.topPct,
+        });
+        sig += `${actor.id}|${actor.bubbleText}|${actor.bubbleDanger ? 1 : 0};`;
+        const el = bubbleDomMapRef.current.get(actor.id);
+        if (el) {
+          el.style.left = `${coords.leftPct.toFixed(2)}%`;
+          el.style.top = `${coords.topPct.toFixed(2)}%`;
+        }
+      }
+      if (sig !== bubbleSigRef.current) {
+        bubbleSigRef.current = sig;
+        setActiveBubbles(nextHtmlBubbles);
       }
 
       rafId = requestAnimationFrame(renderFrame);
@@ -444,6 +474,7 @@ export function OfficeCanvas({
   const trendLabel = cfg.axisA.find((a) => a.id === state.currentTrendAxisA)?.label ?? '';
   const nextTrendLabel = cfg.axisA.find((a) => a.id === state.nextTrendAxisA)?.label ?? '';
   const isDeveloping = state.phase === 'developing';
+  const devDuration = getDevPhaseDurationSec(state);
   const canSnack = state.devInterventionsLeft > 0 && state.cash >= 15;
   const canBugfix = state.devInterventionsLeft > 0;
 
@@ -497,6 +528,43 @@ export function OfficeCanvas({
           data-testid="office-canvas"
           className="w-full h-full block pixelated cursor-pointer"
         />
+
+        {/* Crisp HTML Overlay Speech Bubbles tracking each member's head */}
+        {!demoMode && activeBubbles.length > 0 && (
+          <div className="absolute inset-0 pointer-events-none overflow-hidden z-10" aria-live="polite">
+            {activeBubbles.map((b) => (
+              <div
+                key={b.id}
+                ref={(el) => {
+                  if (el) bubbleDomMapRef.current.set(b.id, el);
+                  else bubbleDomMapRef.current.delete(b.id);
+                }}
+                data-testid="speech-bubble"
+                data-danger={b.danger ? 'true' : 'false'}
+                style={{
+                  left: `${b.leftPct.toFixed(2)}%`,
+                  top: `${b.topPct.toFixed(2)}%`,
+                  transform: 'translate(-50%, -100%) translateY(-4px)',
+                }}
+                className={`absolute max-w-[210px] px-2.5 py-1 rounded-md border-2 text-[12px] font-extrabold leading-tight whitespace-nowrap select-none ${
+                  b.danger
+                    ? 'bg-red-50 text-red-900 border-red-700 shadow-[0_2px_0_#991b1b]'
+                    : 'bg-[#fffef9] text-[#1e1b18] border-[#1e1b18] shadow-[0_2px_0_#1e1b18]'
+                }`}
+              >
+                <span className="block truncate">{b.text}</span>
+                <span
+                  aria-hidden="true"
+                  className={`absolute left-1/2 -bottom-[6px] -translate-x-1/2 w-2.5 h-2.5 rotate-45 border-r-2 border-b-2 ${
+                    b.danger
+                      ? 'bg-red-50 border-red-700'
+                      : 'bg-[#fffef9] border-[#1e1b18]'
+                  }`}
+                />
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Active Milestone Strip (top subtle banner if active) */}
         {!demoMode && state.activeMilestone && (
@@ -564,7 +632,7 @@ export function OfficeCanvas({
                 onClick={() => onBeginDev?.()}
                 className="pixel-btn w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[14px] font-extrabold"
               >
-                開発スタート！（約45秒）
+                開発スタート！（約{devDuration}秒）
               </button>
             )}
 
@@ -607,7 +675,7 @@ export function OfficeCanvas({
           <div
             className={`h-full transition-all duration-200 ${isDeveloping ? 'bg-emerald-400' : 'bg-amber-400/50'}`}
             style={{
-              width: `${isDeveloping ? Math.min(100, (state.monthElapsedSec / DEV_PHASE_DURATION_SEC) * 100) : 0}%`,
+              width: `${isDeveloping ? Math.min(100, (state.monthElapsedSec / devDuration) * 100) : 0}%`,
             }}
           />
         </div>
