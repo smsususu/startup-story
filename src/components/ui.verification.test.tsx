@@ -3,8 +3,14 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BottomHudBar } from './BottomHudBar';
+import { GuideBar } from './GuideBar';
 import { MenuHubModal } from './modals/MenuHubModal';
-import { MonthlySettlementModal } from './modals/EventAndResultModals';
+import {
+  AnnualUnlockModal,
+  GameOverModal,
+  IpoReviewModal,
+  MonthlySettlementModal,
+} from './modals/EventAndResultModals';
 import { ManagementModal } from './modals/ManagementModal';
 import { ApprovalQueueModal } from './modals/ApprovalQueueModal';
 import { FinanceModal } from './modals/FinanceModal';
@@ -14,6 +20,7 @@ import {
   beginDevelopmentPhase,
   closeCurrentModal,
   createInitialGameState,
+  evaluateIpoReview,
   executePitch,
   getAvailableCandidates,
   getCompanyBankUnderwriting,
@@ -431,4 +438,214 @@ test('UI Verification 5: VC pitch equity dilution and Bank Loan non-dilution ref
     `PortfolioView summary must keep equity at ${expectedVcText} after Bank Loan`,
   );
 });
+
+test('UI Verification 6: Business unlock notification renders in AnnualUnlockModal, GuideBar, BottomHudBar, and MenuHubModal', () => {
+  const base = createInitialGameState('saas', '開放通知UI社', 'ミサキ', null, true);
+  // Settle Month 48 -> Year 5 unlock (2nd business)
+  const settledY5 = processMonthlySettlement(
+    { ...base, month: 48, cash: 5000, activeModal: null, eventQueue: [] },
+    () => 0.9,
+  );
+  assert.equal(settledY5.pendingAnnualUnlock?.year, 5);
+
+  // 1. AnnualUnlockModal communicates 5th-year 2nd business unlock
+  const unlockModalHtml = renderToStaticMarkup(
+    React.createElement(AnnualUnlockModal, {
+      state: settledY5,
+      onClose: noop,
+    }),
+  );
+  assert.ok(unlockModalHtml.includes('data-testid="annual-unlock-modal"'));
+  assert.ok(unlockModalHtml.includes('5年目突入'));
+  assert.ok(unlockModalHtml.includes('第2事業'));
+
+  // 2. Once in Year 5 decision phase with enough cash -> GuideBar, BottomHudBar, and MenuHubModal notify player
+  let readyY5 = settledY5;
+  while (readyY5.activeModal !== null) readyY5 = closeCurrentModal(readyY5);
+  readyY5 = { ...readyY5, cash: 2000, approvalQueue: [] };
+
+  const guideHtml = renderToStaticMarkup(
+    React.createElement(GuideBar, {
+      state: readyY5,
+      onOpenModal: noop,
+      onOpenPortfolio: noop,
+    }),
+  );
+  const hudHtml = renderToStaticMarkup(
+    React.createElement(BottomHudBar, {
+      state: readyY5,
+      onOpenMenu: noop,
+      onOpenPortfolio: noop,
+    }),
+  );
+  const menuHtml = renderToStaticMarkup(
+    React.createElement(MenuHubModal, {
+      state: readyY5,
+      onClose: noop,
+      onSelectDestination: noop,
+    }),
+  );
+
+  assert.ok(guideHtml.includes('新規事業'), 'GuideBar must display new business unlock prompt');
+  assert.ok(hudHtml.includes('新規可'), 'BottomHudBar must show 新規可 indicator when new business can launch');
+  assert.ok(menuHtml.includes('新規可!'), 'MenuHubModal must highlight portfolio item with 新規可!');
+});
+
+test('UI Verification 7: IpoReviewModal renders both Approved (Owner & Board-led) and Failed screens accurately including <34% penalty and Continue button', () => {
+  const base = createInitialGameState('saas', '上場画面UI社', 'リョウ', null, true);
+
+  // 1. Passing Owner IPO (equity 65%)
+  const strongState = syncActiveBusinessMirrors({
+    ...base,
+    month: 120,
+    cash: 12000,
+    fame: 600,
+    stage: 'expansion',
+    founderEquityPct: 65,
+    businesses: [
+      {
+        ...base.businesses[0],
+        customers: 8000,
+        reputation: 4.8,
+        marketShare: 70,
+        lastMonthRevenue: 5500,
+      },
+    ],
+  });
+  const passReview = evaluateIpoReview(strongState);
+  assert.equal(passReview.ipoApproved, true);
+
+  const passHtml = renderToStaticMarkup(
+    React.createElement(IpoReviewModal, {
+      state: { ...strongState, pendingIpoReview: passReview },
+      onChooseExit: noop,
+      onContinueEndless: noop,
+    }),
+  );
+  assert.ok(passHtml.includes('data-testid="ipo-review-modal"'));
+  assert.ok(passHtml.includes('全事業評価額'));
+  assert.ok(passHtml.includes('全社ブランド'));
+  assert.ok(passHtml.includes('65.0%'));
+  assert.ok(passHtml.includes('+5点'));
+  assert.ok(passHtml.includes('オーナーIPO達成'));
+
+  // 2. Failing IPO with <34% equity penalty (-12点) and active Continue Endless button
+  const weakState = syncActiveBusinessMirrors({
+    ...base,
+    month: 120,
+    cash: 1200,
+    fame: 50,
+    founderEquityPct: 26,
+    businesses: [
+      {
+        ...base.businesses[0],
+        customers: 180,
+        reputation: 3.0,
+        marketShare: 10,
+        lastMonthRevenue: 180,
+      },
+    ],
+  });
+  const failReview = evaluateIpoReview(weakState);
+  assert.equal(failReview.ipoApproved, false);
+  assert.equal(failReview.equityScoreDelta, -12);
+
+  const failHtml = renderToStaticMarkup(
+    React.createElement(IpoReviewModal, {
+      state: { ...weakState, pendingIpoReview: failReview },
+      onChooseExit: noop,
+      onContinueEndless: noop,
+    }),
+  );
+  assert.ok(failHtml.includes('26.0%'));
+  assert.ok(failHtml.includes('-12点'), 'Failed IPO modal must display -12点 penalty for equity < 34%');
+  assert.ok(failHtml.includes('IPO基準未達'), 'Failed IPO modal must show IPO基準未達 state');
+  assert.ok(
+    failHtml.includes('継続経営する（11年目以降へ・高速モード解禁）'),
+    'Failed IPO modal must render endless continuation button',
+  );
+});
+
+test('UI Verification 8: GameOverModal renders 黒字倒産 notice with positive netProfit when cash runs out while profitable', () => {
+  const base = createInitialGameState('saas', '黒字倒産UI社', 'マコト', null, true);
+  const setup = syncActiveBusinessMirrors({
+    ...base,
+    month: 10,
+    cash: 10,
+    businesses: [
+      {
+        ...base.businesses[0],
+        customers: 1200,
+        reputation: 4.2,
+        retentionRate: 85,
+        accountsReceivable: 0,
+        adPlanId: 'none',
+        products: [
+          {
+            id: 'prod_kuroji_ui',
+            name: '主力クラウド',
+            axisAId: 'b2b',
+            axisBId: 'analytics',
+            axisALabel: '法人向け',
+            axisBLabel: '分析機能',
+            synergy: 'god',
+            quality: 82,
+            appeal: 80,
+            rating: 4.5,
+            newCustomers: 1200,
+            initialRevenue: 240,
+            totalRevenue: 240,
+            releaseMonth: 5,
+            wasTrend: false,
+            wasBuzz: false,
+            wasControversy: false,
+            reviews: [],
+            freshness: 100,
+          },
+        ],
+        members: [
+          ...base.businesses[0].members,
+          {
+            id: 'emp_kuroji_ui',
+            name: '高給エンジニア',
+            role: 'maker',
+            skill: 60,
+            speed: 60,
+            level: 1,
+            exp: 0,
+            fatigue: 10,
+            loyalty: 80,
+            monthsWithoutRest: 0,
+            monthsWithoutRaise: 0,
+            salary: 172,
+            hiringFee: 50,
+            personality: 'steady',
+            bio: '',
+            appearance: base.businesses[0].members[0].appearance,
+            restingMonths: 0,
+          },
+        ],
+      },
+    ],
+  });
+
+  const bankrupt = processMonthlySettlement(setup, () => 0.9);
+  assert.equal(bankrupt.activeModal, 'gameover');
+  const netProfit = bankrupt.pendingSettlement!.netProfit;
+  assert.ok(netProfit > 0 && bankrupt.pendingSettlement!.endingCash <= 0);
+
+  const html = renderToStaticMarkup(
+    React.createElement(GameOverModal, {
+      state: bankrupt,
+      onRestart: noop,
+    }),
+  );
+  assert.ok(html.includes('黒字倒産（現金ショート）'), 'GameOverModal must show 黒字倒産 title');
+  assert.ok(html.includes('data-testid="kuroji-tosan-notice"'), 'GameOverModal must render kuroji-tosan-notice');
+  assert.ok(
+    html.includes(`+${netProfit.toLocaleString()}万円`),
+    'GameOverModal must display the positive monthly operating profit',
+  );
+});
+
 

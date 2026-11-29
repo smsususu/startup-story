@@ -2070,6 +2070,458 @@ test('Batch2 Verification 4: Economy cycle transitions across normal/boom/recess
   );
 });
 
+test('Batch3 Verification 1: Business unlocks at Years 5/7/9 block pre-unlock launches, charge exact initial investment, and trigger unlock notifications', () => {
+  const base = createInitialGameState('saas', '事業開放検証社', 'カイ', null, true);
 
+  const stages: {
+    preUnlockMonth: number;
+    unlockYear: number;
+    targetType: 'food' | 'media' | 'ec';
+    expectedCountAfter: number;
+    expectedCost: number;
+    expectedTitlePart: string;
+  }[] = [
+    {
+      preUnlockMonth: 48, // Year 4 Dec -> next month 49 (Year 5 Jan)
+      unlockYear: 5,
+      targetType: 'food',
+      expectedCountAfter: 2,
+      expectedCost: 600,
+      expectedTitlePart: '第2事業',
+    },
+    {
+      preUnlockMonth: 72, // Year 6 Dec -> next month 73 (Year 7 Jan)
+      unlockYear: 7,
+      targetType: 'media',
+      expectedCountAfter: 3,
+      expectedCost: 1200,
+      expectedTitlePart: '第3事業',
+    },
+    {
+      preUnlockMonth: 96, // Year 8 Dec -> next month 97 (Year 9 Jan)
+      unlockYear: 9,
+      targetType: 'ec',
+      expectedCountAfter: 4,
+      expectedCost: 2200,
+      expectedTitlePart: '第4事業',
+    },
+  ];
 
+  let state = { ...base, cash: 10000 };
 
+  for (const st of stages) {
+    // 1. Before unlock year (Dec of Year 4 / 6 / 8): cannot launch even with 10,000万 cash
+    const preState = {
+      ...state,
+      month: st.preUnlockMonth,
+      phase: 'decision' as const,
+      cash: 10000,
+      activeModal: null,
+      eventQueue: [],
+    };
+    assert.equal(
+      getMaxBusinessCount(preState),
+      st.expectedCountAfter - 1,
+      `Month ${st.preUnlockMonth} must cap businesses at ${st.expectedCountAfter - 1}`,
+    );
+    assert.equal(
+      canLaunchNewBusiness(preState),
+      false,
+      `Month ${st.preUnlockMonth} must NOT allow launching business #${st.expectedCountAfter}`,
+    );
+    const blocked = launchNewBusiness(preState, st.targetType);
+    assert.equal(blocked.businesses.length, preState.businesses.length, 'Pre-unlock launchNewBusiness must be a no-op');
+    assert.equal(blocked.cash, preState.cash, 'Pre-unlock launchNewBusiness must not deduct cash');
+
+    // 2. Monthly settlement across year boundary -> queues annual_unlock notice for Year 5 / 7 / 9
+    const settled = processMonthlySettlement(preState, () => 0.9);
+    assert.equal(settled.month, st.preUnlockMonth + 1);
+    assert.ok(
+      settled.eventQueue.includes('annual_unlock') || settled.activeModal === 'annual_unlock',
+      `Settling Month ${st.preUnlockMonth} must queue annual_unlock notification for Year ${st.unlockYear}`,
+    );
+    assert.equal(settled.pendingAnnualUnlock?.year, st.unlockYear);
+    assert.ok(
+      settled.pendingAnnualUnlock?.title.includes(st.expectedTitlePart),
+      `Year ${st.unlockYear} unlock notice must mention ${st.expectedTitlePart} (got "${settled.pendingAnnualUnlock?.title}")`,
+    );
+
+    // Clear queued modals to enter decision phase of Year 5 / 7 / 9
+    let unlockedState = settled;
+    while (unlockedState.activeModal !== null) {
+      unlockedState = closeCurrentModal(unlockedState);
+    }
+    assert.equal(getMaxBusinessCount(unlockedState), st.expectedCountAfter);
+    assert.equal(getNextBusinessLaunchCost(unlockedState), st.expectedCost);
+
+    // 3. Insufficient cash blocks launch
+    const poorState = { ...unlockedState, cash: st.expectedCost - 1 };
+    assert.equal(canLaunchNewBusiness(poorState), false, 'Insufficient cash must block launch');
+    assert.equal(launchNewBusiness(poorState, st.targetType).businesses.length, unlockedState.businesses.length);
+
+    // 4. Sufficient cash triggers guide notification & launches business deducting exact cost
+    const readyState = { ...unlockedState, cash: st.expectedCost + 500 };
+    assert.equal(canLaunchNewBusiness(readyState), true);
+    const guide = getNextGuideAction({ ...readyState, approvalQueue: [] });
+    assert.equal(guide.targetDock, 'portfolio', 'GuideBar must direct player to portfolio when new business can launch');
+    assert.ok(guide.text.includes('新規事業'), `Guide text should announce new business unlock (got "${guide.text}")`);
+
+    const launched = launchNewBusiness(readyState, st.targetType);
+    assert.equal(launched.businesses.length, st.expectedCountAfter);
+    assert.equal(launched.cash, readyState.cash - st.expectedCost);
+    assert.equal(launched.businesses[launched.businesses.length - 1].type, st.targetType);
+    state = launched;
+  }
+});
+
+test('Batch3 Verification 2: IPO review triggers only at Month 120, evaluates total valuation + company brand + founder equity (<34% penalty), and allows endless continuation after failure', () => {
+  const base = createInitialGameState('saas', '上場審査検証社', 'リオ', null, true);
+
+  // Build a multi-business company at Month 119 -> IPO review must NOT fire early
+  let multi = launchNewBusiness({ ...base, month: 97, cash: 10000 }, 'food');
+  multi = launchNewBusiness({ ...multi, cash: 10000 }, 'media');
+  multi = syncActiveBusinessMirrors({
+    ...multi,
+    month: 119,
+    cash: 6000,
+    fame: 450,
+    stage: 'expansion',
+    founderEquityPct: 60,
+    businesses: multi.businesses.map((b, i) => ({
+      ...b,
+      customers: i === 0 ? 3500 : 1800,
+      reputation: 4.5,
+      marketShare: i === 0 ? 50 : 28,
+      lastMonthRevenue: i === 0 ? 2800 : 1200,
+    })),
+  });
+
+  const settledM119 = processMonthlySettlement(multi, () => 0.9);
+  assert.equal(settledM119.pendingIpoReview, null, 'IPO review must NOT trigger at Month 119');
+  assert.equal(settledM119.eventQueue.includes('ipo_review'), false);
+
+  // 1. Verify all 3 scoring pillars independently affect evaluateIpoReview:
+  // (a) Sum of all businesses' valuations
+  const singleBizOnly = syncActiveBusinessMirrors({
+    ...multi,
+    businesses: [multi.businesses[0]],
+  });
+  const revSingle = evaluateIpoReview(singleBizOnly);
+  const revMulti = evaluateIpoReview(multi);
+  assert.ok(
+    revMulti.valuation > revSingle.valuation,
+    `Multi-business total valuation (${revMulti.valuation}) must exceed single-business valuation (${revSingle.valuation})`,
+  );
+
+  // (b) Company-wide brand reputation
+  const lowBrandState = syncActiveBusinessMirrors({
+    ...multi,
+    businesses: multi.businesses.map((b) => ({ ...b, reputation: 2.3 })),
+  });
+  const revHighBrand = evaluateIpoReview(multi);
+  const revLowBrand = evaluateIpoReview(lowBrandState);
+  assert.ok(
+    revHighBrand.reputationScore > revLowBrand.reputationScore &&
+      revHighBrand.totalScore > revLowBrand.totalScore,
+    'Higher company-wide brand reputation must increase reputationScore and totalScore',
+  );
+
+  // (c) Founder equity < 34% penalty (-12) flips a borderline passing company into failure
+  const borderlineBase = syncActiveBusinessMirrors({
+    ...base,
+    month: IPO_REVIEW_MONTH,
+    cash: 2000,
+    fame: 200,
+    stage: 'expansion',
+    businesses: [
+      {
+        ...base.businesses[0],
+        customers: 1800,
+        reputation: 4.0,
+        marketShare: 26,
+        lastMonthRevenue: 1800,
+      },
+    ],
+  });
+  const borderlineHighEq = evaluateIpoReview({ ...borderlineBase, founderEquityPct: 55 });
+  const borderlineMidEq = evaluateIpoReview({ ...borderlineBase, founderEquityPct: 40 });
+  const borderlineLowEq = evaluateIpoReview({ ...borderlineBase, founderEquityPct: 28 });
+
+  assert.equal(borderlineHighEq.equityScoreDelta, 5);
+  assert.equal(borderlineMidEq.equityScoreDelta, 0);
+  assert.equal(borderlineLowEq.equityScoreDelta, -12, 'Founder equity < 34% must incur -12 point penalty');
+  assert.equal(borderlineLowEq.controlStatus, 'minority');
+  assert.equal(
+    borderlineMidEq.totalScore - borderlineLowEq.totalScore,
+    12,
+    'Penalty below 34% must reduce totalScore by exact 12 points',
+  );
+
+  // 2. Trigger Month 120 IPO review for a FAILING company -> verify endless continuation into Year 11 (Month 121 -> 122)
+  const failingM120 = syncActiveBusinessMirrors({
+    ...base,
+    month: IPO_REVIEW_MONTH,
+    cash: 3000,
+    fame: 60,
+    founderEquityPct: 25,
+    businesses: [
+      {
+        ...base.businesses[0],
+        customers: 200,
+        reputation: 3.1,
+        marketShare: 12,
+        lastMonthRevenue: 200,
+      },
+    ],
+  });
+
+  let afterM120 = processMonthlySettlement(failingM120, () => 0.9);
+  assert.equal(afterM120.month, IPO_REVIEW_MONTH + 1, 'Month must advance to 121 (Year 11 Jan)');
+  assert.ok(afterM120.pendingIpoReview, 'Month 120 must populate pendingIpoReview');
+  assert.equal(afterM120.pendingIpoReview!.ipoApproved, false, 'Weak company with 25% equity must fail IPO review');
+  assert.ok(afterM120.eventQueue.includes('ipo_review'), 'Month 120 must queue ipo_review modal');
+
+  // Step through queued modals until ipo_review is active
+  while (afterM120.activeModal && afterM120.activeModal !== 'ipo_review') {
+    afterM120 = closeCurrentModal(afterM120);
+  }
+  assert.equal(afterM120.activeModal, 'ipo_review', 'ipo_review modal must become active');
+
+  // Choose Continue Endless Play (closeCurrentModal on ipo_review)
+  const continued = closeCurrentModal(afterM120);
+  assert.equal(continued.activeModal, null, 'Closing failed IPO review must return cleanly to decision phase');
+  assert.equal(continued.pendingIpoReview, null);
+  assert.equal(continued.phase, 'decision');
+  assert.equal(continued.fastModeUnlocked, true, 'Fast mode unlocks even when continuing after IPO failure');
+
+  // Confirm Year 11 gameplay works normally (plan -> develop -> settle Month 121 -> 122)
+  const founderId = continued.businesses[0].members[0].id;
+  const plannedY11 = startProject(continued, {
+    slotIndex: 0,
+    name: '11年目リベンジ作',
+    axisAId: 'chat',
+    axisBId: 'smb',
+    assignedIds: { maker: founderId },
+    launchDevImmediately: true,
+  });
+  assert.equal(plannedY11.phase, 'developing', 'Player must be able to develop normally after IPO failure');
+  const settledM121 = processMonthlySettlement(plannedY11, () => 0.9);
+  assert.equal(settledM121.month, 122, 'Monthly cycle must continue seamlessly into Month 122');
+});
+
+test('Batch3 Verification 3: 18-month 4-business accounting stays strictly consistent with business PL sums & cash continuity, and profitable bankruptcy (黒字倒産) triggers gameover', () => {
+  // 1. Set up all 4 businesses (SaaS, Food, Media, EC) + an active Bank Loan
+  let state = createInitialGameState('saas', '長期会計監査社', 'ケント', null, true);
+  state = launchNewBusiness({ ...state, month: 97, cash: 15000, fame: 120 }, 'food');
+  state = launchNewBusiness({ ...state, cash: 15000 }, 'media');
+  state = launchNewBusiness({ ...state, cash: 15000 }, 'ec');
+  state = syncActiveBusinessMirrors({
+    ...state,
+    month: 97,
+    cash: 6000,
+    fame: 120,
+    businesses: state.businesses.map((b) => ({
+      ...b,
+      customers: b.type === 'media' ? 500 : 250,
+      reputation: 4.1,
+      lastMonthRevenue: 400,
+      lastMonthProfit: 150,
+      accountsReceivable: 80,
+    })),
+  });
+
+  // Add a real bank loan via underwriting + approval queue
+  const uw = getCompanyBankUnderwriting(state);
+  const loanOffer = uw.offers.find((o) => o.eligible)!;
+  assert.ok(loanOffer, 'Eligible bank loan must exist for 4-business company');
+  const req = requestBankLoanApproval(state, loanOffer.id);
+  const loanItem = req.approvalQueue.find((q) => q.kind === 'bank_loan')!;
+  state = resolveApprovalItem(req, loanItem.id, `approve_loan_${loanOffer.tier}`);
+  assert.equal(state.businesses.length, 4);
+  assert.equal(state.bankLoans.length, 1);
+
+  // Run 18 consecutive months including periodic releases across businesses + annual award boundary
+  for (let step = 0; step < 18; step++) {
+    // Ensure we are in clean decision state with cash buffer so we test 18 full months without premature bankruptcy
+    while (state.activeModal !== null) {
+      state = closeCurrentModal(state);
+    }
+
+    const cashAtMonthStart = state.cash;
+    let upfrontPlanDeposit = 0;
+
+    // Every 3rd month, release a product on rotating business to test productRevenue + immediateCash + AR split
+    if (step % 3 === 0) {
+      const targetBiz = state.businesses[step % 4];
+      state = selectBusiness(state, targetBiz.id);
+      const cfg = COMPANY_TYPES[targetBiz.type];
+      const memberId = targetBiz.members[0].id;
+      const cashBeforeStart = state.cash;
+      state = startProject(state, {
+        slotIndex: 0,
+        name: `監査プロダクト#${step}`,
+        axisAId: cfg.axisA[0].id,
+        axisBId: cfg.axisB[0].id,
+        assignedIds: { maker: memberId },
+        launchDevImmediately: false,
+      });
+      upfrontPlanDeposit = cashBeforeStart - state.cash;
+      const proj = state.businesses.find((b) => b.id === targetBiz.id)!.activeProjects[0];
+      state = completeProjectRelease(state, proj, () => 0.5).nextState;
+      while (state.activeModal !== null) {
+        state = closeCurrentModal(state);
+      }
+    }
+
+    const settled = processMonthlySettlement(state, () => 0.85);
+    const rec = settled.pendingSettlement!;
+    assert.ok(rec, `Month step ${step} must produce MonthlyRecord`);
+    const pls = rec.businessPLs ?? [];
+    assert.equal(pls.length, 4, `Month step ${step} must report all 4 business P&Ls`);
+
+    // Assert NO NaN or Infinity anywhere in company or business P&L
+    for (const val of [
+      rec.revenue,
+      rec.recurringRevenue,
+      rec.productRevenue,
+      rec.cogsAndInventory,
+      rec.salaries,
+      rec.rent,
+      rec.adCost,
+      rec.netProfit,
+      rec.cashChange ?? 0,
+      rec.endingCash,
+      settled.cash,
+    ]) {
+      assert.ok(Number.isFinite(val), `Non-finite accounting value detected at step ${step}: ${val}`);
+    }
+
+    // Exact sum identities: Sum(businessPLs) === Company-wide MonthlyRecord
+    const sum = (fn: (b: (typeof pls)[number]) => number) => pls.reduce((acc, b) => acc + fn(b), 0);
+    assert.equal(rec.revenue, sum((b) => b.revenue), `Step ${step}: company revenue must equal sum of business revenues`);
+    assert.equal(rec.recurringRevenue, sum((b) => b.recurringRevenue), `Step ${step}: recurringRevenue mismatch`);
+    assert.equal(rec.productRevenue, sum((b) => b.productRevenue), `Step ${step}: productRevenue mismatch`);
+    assert.equal(rec.revenue, rec.recurringRevenue + rec.productRevenue, `Step ${step}: revenue = recurring + product`);
+    assert.equal(rec.cogsAndInventory, sum((b) => b.cogs), `Step ${step}: cogs mismatch`);
+    assert.equal(rec.baseSalaries, sum((b) => b.baseSalaries), `Step ${step}: baseSalaries mismatch`);
+    assert.equal(rec.socialInsurance, sum((b) => b.socialInsurance), `Step ${step}: socialInsurance mismatch`);
+    assert.equal(rec.salaries, sum((b) => b.laborCost), `Step ${step}: laborCost mismatch`);
+    assert.equal(rec.adCost, sum((b) => b.adCost), `Step ${step}: adCost mismatch`);
+    assert.equal(rec.rent, sum((b) => b.rent), `Step ${step}: rent mismatch`);
+    assert.equal(rec.receivableCollected, sum((b) => b.receivableCollected), `Step ${step}: receivableCollected mismatch`);
+    assert.equal(rec.newReceivable, sum((b) => b.newReceivable), `Step ${step}: newReceivable mismatch`);
+
+    const loanInterest = rec.loanInterest ?? 0;
+    const loanPrincipal = rec.loanPrincipalRepayment ?? 0;
+    assert.equal(
+      rec.netProfit,
+      sum((b) => b.businessProfit) - loanInterest,
+      `Step ${step}: company netProfit must equal sum(businessProfit) - loanInterest`,
+    );
+    assert.equal(
+      rec.cashChange,
+      sum((b) => b.cashChange) - loanInterest - loanPrincipal,
+      `Step ${step}: company cashChange must equal sum(bizCashChange) - loanInterest - loanPrincipal`,
+    );
+    assert.equal(
+      rec.cashChange,
+      rec.netProfit + (rec.receivableCollected ?? 0) - (rec.newReceivable ?? 0) - loanPrincipal,
+      `Step ${step}: cashChange = netProfit + AR_collected - new_AR - loanPrincipal`,
+    );
+
+    // Balance-sheet & customer consistency between businesses[] and company totals
+    const sumEndingAR = settled.businesses.reduce((s, b) => s + b.accountsReceivable, 0);
+    const sumCustomers = settled.businesses.reduce((s, b) => s + b.customers, 0);
+    assert.equal(rec.endingReceivable, sumEndingAR, `Step ${step}: endingReceivable must equal sum of business AR`);
+    assert.equal(rec.customers, sumCustomers, `Step ${step}: company customers must equal sum of business customers`);
+
+    // Exact cash continuity across month start -> EC upfront deposit -> release immediate cash -> settlement -> annual award prize
+    const awardPrize =
+      settled.pendingAward && state.month % 12 === 0 ? settled.pendingAward.prizeCash : 0;
+    assert.equal(
+      rec.endingCash,
+      Math.round(cashAtMonthStart - upfrontPlanDeposit + (rec.cashChange ?? 0)),
+      `Step ${step}: rec.endingCash must equal cashAtMonthStart - upfrontPlanDeposit + rec.cashChange`,
+    );
+    assert.equal(
+      settled.cash,
+      rec.endingCash + awardPrize,
+      `Step ${step}: settled.cash must equal rec.endingCash + awardPrize`,
+    );
+
+    state = settled;
+  }
+
+  // 2. Profitable Bankruptcy (黒字倒産): PL netProfit > 0, yet cash drains <= 0 due to high AR deferral (SaaS 45% AR)
+  const kurojiBase = createInitialGameState('saas', '黒字倒産検証社', 'タク', null, true);
+  const kurojiSetup = syncActiveBusinessMirrors({
+    ...kurojiBase,
+    month: 10,
+    cash: 10,
+    businesses: [
+      {
+        ...kurojiBase.businesses[0],
+        customers: 1200,
+        reputation: 4.2,
+        retentionRate: 85,
+        accountsReceivable: 0,
+        adPlanId: 'none',
+        products: [
+          {
+            id: 'prod_kuroji_1',
+            name: '主力クラウド',
+            axisAId: 'b2b',
+            axisBId: 'analytics',
+            axisALabel: '法人向け',
+            axisBLabel: '分析機能',
+            synergy: 'god',
+            quality: 82,
+            appeal: 80,
+            rating: 4.5,
+            newCustomers: 1200,
+            initialRevenue: 240,
+            totalRevenue: 240,
+            releaseMonth: 5,
+            wasTrend: false,
+            wasBuzz: false,
+            wasControversy: false,
+            reviews: [],
+            freshness: 100,
+          },
+        ],
+        members: [
+          ...kurojiBase.businesses[0].members,
+          {
+            id: 'emp_kuroji_1',
+            name: '高給エンジニア',
+            role: 'maker',
+            skill: 60,
+            speed: 60,
+            level: 1,
+            exp: 0,
+            fatigue: 10,
+            loyalty: 80,
+            monthsWithoutRest: 0,
+            monthsWithoutRaise: 0,
+            salary: 172,
+            hiringFee: 50,
+            personality: 'steady',
+            bio: '',
+            appearance: kurojiBase.businesses[0].members[0].appearance,
+            restingMonths: 0,
+          },
+        ],
+      },
+    ],
+  });
+
+  const kurojiResult = processMonthlySettlement(kurojiSetup, () => 0.9);
+  const kurojiRec = kurojiResult.pendingSettlement!;
+  assert.ok(kurojiRec.netProfit > 0, `Expected positive PL netProfit for 黒字倒産 (got ${kurojiRec.netProfit})`);
+  assert.ok(kurojiRec.endingCash <= 0, `Expected endingCash <= 0 for 黒字倒産 (got ${kurojiRec.endingCash})`);
+  assert.equal(kurojiResult.activeModal, 'gameover', 'Cash <= 0 must trigger gameover even when profitable');
+  assert.ok(
+    kurojiResult.recentLog[0].includes('黒字倒産'),
+    `Log must explicitly report 黒字倒産 (got "${kurojiResult.recentLog[0]}")`,
+  );
+});
