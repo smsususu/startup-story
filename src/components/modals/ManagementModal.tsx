@@ -204,6 +204,18 @@ export function ManagementModal({ state, onClose }: ManagementModalProps) {
                     </div>
                   )}
 
+                  {(latestPL.totalMediaReferralCustomers ?? 0) > 0 && (
+                    <div
+                      data-testid="management-pl-synergy-row"
+                      className="flex justify-between text-[11px] font-extrabold bg-emerald-50 border border-emerald-400 rounded px-2 py-1 text-emerald-950"
+                    >
+                      <span>送客シナジー効果（メディア→他事業）</span>
+                      <span className="font-num text-emerald-800">
+                        +{(latestPL.totalMediaReferralCustomers ?? 0).toLocaleString()}人
+                      </span>
+                    </div>
+                  )}
+
                   <div className="text-[10px] text-stone-600 leading-snug pt-0.5">
                     ※支払利息はPL上の費用ですが、借入元本返済は費用ではなく現金の減少です。売掛金（翌月入金）があるため利益と現金増減は一致しません。
                   </div>

@@ -1551,5 +1551,126 @@ test('Phase 4D Save Migration: safely upgrades v1-v3 legacy and v4-v6 saves to v
   assert.ok(migratedV6.migrationNotice, 'Upgrading from v6 to v7 should surface a friendly migration notice');
 });
 
+test('Verification 2: Media Cross-Referral Synergy boosts other businesses monthly customers vs baseline without Media', () => {
+  const fixedRng = () => 0.9;
+  const base = createInitialGameState('saas', '送客対照社', 'ハル', null, true);
+
+  // Pair A: SaaS + Media (600 media customers -> active cross-referral synergy)
+  let withMedia = launchNewBusiness({ ...base, month: 50, cash: 5000, fame: 40 }, 'media');
+  withMedia = syncActiveBusinessMirrors({
+    ...withMedia,
+    businesses: withMedia.businesses.map((b) =>
+      b.type === 'media'
+        ? { ...b, customers: 600, reputation: 4.0 }
+        : { ...b, customers: 200, reputation: 4.0 },
+    ),
+  });
+
+  // Pair B: SaaS + EC (same business count, same reputation/fame/SaaS customers, NO Media business)
+  let withoutMedia = launchNewBusiness({ ...base, month: 50, cash: 5000, fame: 40 }, 'ec');
+  withoutMedia = syncActiveBusinessMirrors({
+    ...withoutMedia,
+    businesses: withoutMedia.businesses.map((b) =>
+      b.type === 'ec'
+        ? { ...b, customers: 0, reputation: 4.0 }
+        : { ...b, customers: 200, reputation: 4.0 },
+    ),
+  });
+
+  const settledWithMedia = processMonthlySettlement(withMedia, fixedRng);
+  const settledWithoutMedia = processMonthlySettlement(withoutMedia, fixedRng);
+
+  const recWithMedia = settledWithMedia.pendingSettlement!;
+  const recWithoutMedia = settledWithoutMedia.pendingSettlement!;
+  assert.ok(recWithMedia && recWithoutMedia, 'Both settlements must produce MonthlyRecord');
+
+  const saasPLWith = recWithMedia.businessPLs?.find((p) => p.businessType === 'saas');
+  const saasPLWithout = recWithoutMedia.businessPLs?.find((p) => p.businessType === 'saas');
+  assert.ok(saasPLWith && saasPLWithout, 'Both records must include SaaS business P&L');
+
+  const referralBoost = saasPLWith!.mediaReferralCustomers ?? 0;
+  assert.ok(referralBoost > 0, `Expected positive Media synergy referral boost, got ${referralBoost}`);
+  assert.equal(saasPLWithout!.mediaReferralCustomers ?? 0, 0, 'Baseline without Media must have 0 referral boost');
+  assert.equal(
+    recWithMedia.totalMediaReferralCustomers,
+    referralBoost,
+    'MonthlyRecord totalMediaReferralCustomers must match sum of per-business referrals',
+  );
+
+  const saasBizWith = settledWithMedia.businesses.find((b) => b.type === 'saas')!;
+  const saasBizWithout = settledWithoutMedia.businesses.find((b) => b.type === 'saas')!;
+  assert.equal(
+    saasBizWith.customers,
+    saasBizWithout.customers + referralBoost,
+    'SaaS ending customers with Media must equal baseline without Media plus exact synergy referral boost',
+  );
+});
+
+test('Verification 3: Company-Wide Crisis triggered during processMonthlySettlement registers into approvalQueue with selectable options even when queue is full', () => {
+  const base = createInitialGameState('saas', '危機転送社', 'ソウ', null, true);
+  let scaled = launchNewBusiness({ ...base, month: 50, cash: 4000, fame: 45 }, 'food');
+  scaled = syncActiveBusinessMirrors({
+    ...scaled,
+    lastCompanyCrisisMonth: -99,
+    approvalQueue: [],
+    businesses: scaled.businesses.map((b) => ({ ...b, customers: 500, reputation: 4.0 })),
+  });
+
+  // Case A: Empty queue -> crisis rolls during monthly settlement and enters approvalQueue
+  const settled = processMonthlySettlement(scaled, () => 0.01);
+  const crisisItem = settled.approvalQueue.find((item) => item.kind === 'company_crisis');
+  assert.ok(crisisItem, 'Company-Wide Crisis must be registered in approvalQueue during processMonthlySettlement');
+  assert.equal(crisisItem!.urgency, 'high');
+  assert.ok(
+    crisisItem!.options.length >= 2,
+    `Company-Wide Crisis must have at least 2 response options, got ${crisisItem!.options.length}`,
+  );
+  assert.ok(
+    crisisItem!.options.every((opt) => Boolean(opt.id && opt.label && opt.outcomeText)),
+    'Every crisis option must define id, label, and outcomeText',
+  );
+
+  // Resolving the crisis removes it from approvalQueue
+  const resolved = resolveApprovalItem(settled, crisisItem!.id, crisisItem!.options[0].id);
+  assert.equal(
+    resolved.approvalQueue.some((item) => item.id === crisisItem!.id),
+    false,
+    'Resolved Company-Wide Crisis must be removed from approvalQueue',
+  );
+
+  // Case B: Full queue (6 existing non-crisis items) -> triggered Company-Wide Crisis must NOT be silently dropped
+  const fullQueue = Array.from({ length: 6 }, (_, i) => ({
+    id: `existing_item_${i}`,
+    kind: 'large_investment' as const,
+    title: `既存大型投資案件 #${i + 1}`,
+    description: '既存の決裁待ち案件',
+    urgency: 'normal' as const,
+    createdMonth: 49,
+    reasonBadge: '大型投資',
+    options: [
+      {
+        id: 'defer',
+        label: '保留',
+        hint: '見送る',
+        outcomeText: '見送りました。',
+      },
+    ],
+  }));
+  const fullQueueState = {
+    ...scaled,
+    approvalQueue: fullQueue,
+  };
+  const settledFull = processMonthlySettlement(fullQueueState, () => 0.01);
+  const crisisInFull = settledFull.approvalQueue.find((item) => item.kind === 'company_crisis');
+  assert.ok(
+    crisisInFull,
+    'Triggered Company-Wide Crisis must still be registered in approvalQueue even when 6 items already exist',
+  );
+  assert.ok(
+    crisisInFull!.options.length >= 2,
+    'Crisis registered into a full queue must retain its selectable response options',
+  );
+});
+
 
 

@@ -461,14 +461,14 @@ export function MonthlySettlementModal({
                 data-testid="settlement-synergy-card"
                 className="p-2.5 bg-emerald-50/70 border-2 border-emerald-700 rounded-lg flex flex-col gap-1 text-[11px] text-emerald-950"
               >
-                <div className="font-extrabold text-[12px]">シナジー＆全社ブランド効果</div>
+                <div className="font-extrabold text-[12px]">シナジー効果＆全社ブランド</div>
                 {(rec.totalMediaReferralCustomers ?? 0) > 0 && (
                   <div className="font-bold">
-                    ・メディア送客シナジー：他事業へ合計{' '}
+                    ・送客シナジー効果（メディア）：他事業へ合計{' '}
                     <span className="font-num text-emerald-800">
                       +{(rec.totalMediaReferralCustomers ?? 0).toLocaleString()}人
                     </span>{' '}
-                    の新規顧客を送客
+                    の新規顧客を上乗せ
                   </div>
                 )}
                 {rec.companyBrandMultiplier !== undefined && (

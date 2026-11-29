@@ -2785,6 +2785,14 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     newApprovals.unshift(crisisItem);
   }
 
+  const combinedApprovalQueue = crisisItem
+    ? [
+        crisisItem,
+        ...preApprovalState.approvalQueue,
+        ...newApprovals.filter((a) => a.id !== crisisItem.id),
+      ].slice(0, 6)
+    : [...preApprovalState.approvalQueue, ...newApprovals].slice(0, 6);
+
   let nextState: GameState =
     newApprovals.length > 0
       ? {
@@ -2792,7 +2800,7 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
           lastCompanyCrisisMonth: crisisItem
             ? state.month
             : (preApprovalState.lastCompanyCrisisMonth ?? -99),
-          approvalQueue: [...preApprovalState.approvalQueue, ...newApprovals].slice(0, 6),
+          approvalQueue: combinedApprovalQueue,
           recentLog: [
             crisisItem
               ? `【全社危機】${crisisItem.title} 社長決裁キューへ起案されました！`
