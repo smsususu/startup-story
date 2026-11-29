@@ -453,6 +453,41 @@ export function MonthlySettlementModal({
               </div>
             </div>
 
+            {/* Synergy & Company-Wide Brand Effect Strip */}
+            {((rec.totalMediaReferralCustomers ?? 0) > 0 ||
+              rec.companyBrandMultiplier !== undefined ||
+              rec.scandalSpilloverNote) && (
+              <div
+                data-testid="settlement-synergy-card"
+                className="p-2.5 bg-emerald-50/70 border-2 border-emerald-700 rounded-lg flex flex-col gap-1 text-[11px] text-emerald-950"
+              >
+                <div className="font-extrabold text-[12px]">シナジー＆全社ブランド効果</div>
+                {(rec.totalMediaReferralCustomers ?? 0) > 0 && (
+                  <div className="font-bold">
+                    ・メディア送客シナジー：他事業へ合計{' '}
+                    <span className="font-num text-emerald-800">
+                      +{(rec.totalMediaReferralCustomers ?? 0).toLocaleString()}人
+                    </span>{' '}
+                    の新規顧客を送客
+                  </div>
+                )}
+                {rec.companyBrandMultiplier !== undefined && (
+                  <div className="font-num font-bold">
+                    ・全社ブランド：全事業集客 ×{rec.companyBrandMultiplier.toFixed(2)} ／ 採用紹介費 -
+                    {rec.brandRecruitDiscountPct ?? 0}%
+                  </div>
+                )}
+                {rec.scandalSpilloverNote && (
+                  <div
+                    data-testid="settlement-scandal-spillover"
+                    className="mt-0.5 p-1.5 bg-amber-50 border border-amber-500 rounded text-amber-950 font-extrabold"
+                  >
+                    波及注意：{rec.scandalSpilloverNote}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Cash Burn Rate, Runway & Company Customers */}
             <div className="grid grid-cols-3 gap-1.5 text-center">
               <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg">
@@ -552,6 +587,11 @@ export function MonthlySettlementModal({
                         <span>人件費 -{b.laborCost}万</span>
                         <span>広告 -{b.adCost}万</span>
                         <span>家賃 -{b.rent}万</span>
+                        {(b.mediaReferralCustomers ?? 0) > 0 && (
+                          <span className="text-emerald-800 font-extrabold">
+                            送客シナジー +{b.mediaReferralCustomers}人
+                          </span>
+                        )}
                       </div>
 
                       {/* Director Monthly Report */}

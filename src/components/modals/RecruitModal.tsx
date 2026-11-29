@@ -3,6 +3,7 @@ import { CANDIDATE_POOL, PERSONALITY_META } from '../../game/data/candidates';
 import { COMPANY_TYPES, SOCIAL_INSURANCE_RATE } from '../../game/data/companyTypes';
 import { getActiveBusiness, getAvailableCandidates, getGameYear, getMaxMembers } from '../../game/engine';
 import { getCandidateHiringTier, getOnboardingConfig } from '../../game/realism';
+import { getCompanyBrandMetrics, getEffectiveHiringFee } from '../../game/synergyAndCrisis';
 import { GameState, MemberRole } from '../../game/types';
 import { PixelAvatar } from '../PixelAvatar';
 import { ModalFrame } from './ModalFrame';
@@ -20,6 +21,7 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
   const isFull = state.members.length >= maxMembers;
   const [roleFilter, setRoleFilter] = useState<'all' | MemberRole>('all');
   const currentYear = getGameYear(state.month);
+  const brand = getCompanyBrandMetrics(state);
 
   const unlockedPool = getAvailableCandidates(state);
   const available = unlockedPool.filter(
@@ -44,6 +46,15 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
         <div className="p-2 bg-stone-100 border border-stone-300 rounded-lg text-[11px] text-stone-700 leading-snug">
           ※採用時は<strong>紹介料・求人費</strong>がかかり、入社直後は育成期間（通常採用：2ヶ月・能力70%／即戦力：1ヶ月・能力85%）を経て100%戦力化します。
         </div>
+
+        {brand.recruitDiscountPct > 0 && (
+          <div
+            data-testid="brand-recruit-discount"
+            className="p-2 bg-emerald-50 border border-emerald-500 rounded-lg text-[12px] font-extrabold text-emerald-950"
+          >
+            全社ブランド効果（{brand.label}）：採用紹介費 -{brand.recruitDiscountPct}% OFF 適用中！
+          </div>
+        )}
 
         {currentYear < 2 && lockedSpecialistCount > 0 && (
           <div className="p-2.5 bg-sky-50 border border-sky-400 rounded-lg text-[12px] font-bold text-sky-950">
@@ -83,7 +94,8 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
         <div className="flex flex-col gap-2.5">
           {available.map((c) => {
             const pMeta = PERSONALITY_META[c.personality];
-            const canAfford = state.cash >= c.hiringFee;
+            const feeInfo = getEffectiveHiringFee(c.hiringFee, state);
+            const canAfford = state.cash >= feeInfo.finalFee;
             const tier = getCandidateHiringTier(c);
             const obCfg = getOnboardingConfig(tier);
             return (
@@ -135,10 +147,10 @@ export function RecruitModal({ state, onClose, onHire }: RecruitModalProps) {
                     data-testid={`hire-btn-${c.id}`}
                     disabled={isFull || !canAfford}
                     onClick={() => onHire(c.id)}
-                    aria-label={`${c.name}を採用する（紹介・求人費${c.hiringFee}万円）`}
+                    aria-label={`${c.name}を採用する（紹介・求人費${feeInfo.finalFee}万円）`}
                     className="pixel-btn min-h-[40px] px-3 bg-teal-600 hover:bg-teal-500 text-white rounded-md text-[12px] font-extrabold shrink-0"
                   >
-                    採用(紹介費{c.hiringFee}万)
+                    採用(紹介費{feeInfo.finalFee}万{feeInfo.discountPct > 0 ? ` / -${feeInfo.discountPct}%` : ''})
                   </button>
                 </div>
               </div>

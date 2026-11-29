@@ -122,6 +122,7 @@ export interface ApprovalOption {
   directorLeave?: boolean;
   salaryRaise?: number;
   bankLoanOffer?: BankLoanOffer;
+  customerLossPct?: number; // 全社危機などで顧客が割合減少する場合 (e.g. 0.08 = -8%)
   outcomeText: string;
 }
 
@@ -376,6 +377,8 @@ export interface BusinessPLRecord {
   customers: number;
   reputation: number;
   marketShare: number;
+  mediaReferralCustomers?: number; // メディア事業からの送客シナジー上乗せ
+  brandCustomerMult?: number; // 全社ブランド集客倍率
 }
 
 export interface MonthlyRecord {
@@ -410,6 +413,10 @@ export interface MonthlyRecord {
   loanPrincipalRepayment?: number; // 借入元本返済（費用ではなく現金減）
   endingDebt?: number; // 月末借入残高
   economyPhase?: EconomyPhase;
+  totalMediaReferralCustomers?: number; // メディア送客シナジー合計
+  companyBrandMultiplier?: number; // 全社ブランド集客倍率
+  brandRecruitDiscountPct?: number; // 全社ブランド採用紹介費割引(%)
+  scandalSpilloverNote?: string; // 不祥事・炎上の他事業への評判波及メモ
 }
 
 export interface FundingMilestone {
@@ -623,4 +630,7 @@ export interface GameState {
   founderEquityPct: number; // 創業者持株比率 (0..100%)
   economyCycle: EconomyCycleState;
   ipoControlOutcome?: 'owner_ipo' | 'board_led_ipo' | 'ma_exit' | null;
+  // Synergy & Company-Wide Crisis (Phase 4D)
+  lastCompanyCrisisMonth?: number;
+  pendingScandalNote?: string | null;
 }

@@ -35,9 +35,9 @@ export const ECONOMY_CYCLE_META: Record<EconomyPhase, EconomyPhaseMeta> = {
     label: '好況期',
     shortLabel: '好況',
     desc: '市場の需要と投資熱が拡大中。売上・評価額・融資枠すべてに追い風。',
-    revenueMult: 1.18,
-    customerMult: 1.15,
-    valuationMult: 1.2,
+    revenueMult: 1.15,
+    customerMult: 1.12,
+    valuationMult: 1.18,
     loanLimitMult: 1.25,
     loanRateDelta: -0.008,
   },
@@ -57,11 +57,11 @@ export const ECONOMY_CYCLE_META: Record<EconomyPhase, EconomyPhaseMeta> = {
     label: '不況期',
     shortLabel: '不況',
     desc: '顧客の財布が固く投資家も慎重。売上・評価額・銀行融資枠が縮小します。',
-    revenueMult: 0.82,
-    customerMult: 0.86,
-    valuationMult: 0.8,
-    loanLimitMult: 0.65,
-    loanRateDelta: 0.015,
+    revenueMult: 0.85,
+    customerMult: 0.88,
+    valuationMult: 0.82,
+    loanLimitMult: 0.7,
+    loanRateDelta: 0.014,
   },
 };
 
@@ -536,7 +536,7 @@ export function decayBusinessProductsFreshness(
     if (age < FRESHNESS_GRACE_MONTHS) {
       return { ...p, freshness: curFresh, lastRefreshedMonth: lastRef };
     }
-    const decay = age >= 10 ? 5 : 4;
+    const decay = age >= 12 ? 4 : 3;
     return {
       ...p,
       freshness: Math.max(FRESHNESS_FLOOR, curFresh - decay),

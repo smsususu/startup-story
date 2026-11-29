@@ -14,7 +14,7 @@ export const STAGE_YEAR_GATES = {
 
 export const MAX_BUSINESSES = 4;
 export const BUSINESS_UNLOCK_YEARS = [1, 5, 7, 9] as const; // 第1=1年目, 第2=5年目, 第3=7年目, 第4=9年目
-export const BUSINESS_LAUNCH_COSTS = [0, 600, 1500, 3000] as const; // 2・3・4事業目の初期投資（万円）
+export const BUSINESS_LAUNCH_COSTS = [0, 600, 1200, 2200] as const; // 2・3・4事業目の初期投資（万円）
 
 export const SOCIAL_INSURANCE_RATE = 0.15; // 会社負担の社会保険料等（給与の+15%）
 

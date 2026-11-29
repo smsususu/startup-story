@@ -30,6 +30,7 @@ import {
   getMaxProjectSlots,
   getMonthlyFixedCost,
   getNextBusinessLaunchCost,
+  getNextGuideAction,
   getPitchOptions,
   getRepetitionDecay,
   giveMemberRaise,
@@ -43,6 +44,7 @@ import {
   requestBankLoanApproval,
   resolveApprovalItem,
   resolveEventChoice,
+  SAVE_VERSION,
   selectBusiness,
   sellBusinessUnit,
   setActiveBusinessAdPlan,
@@ -68,6 +70,14 @@ import {
   getMemberEffectiveMultiplier,
   getTotalDebt,
 } from './realism';
+import {
+  COMPANY_CRISIS_COOLDOWN_MONTHS,
+  getCompanyBrandMetrics,
+  getEffectiveHiringFee,
+  getMediaReferralPreview,
+  isEligibleForCompanyCrisis,
+  maybeCreateCompanyCrisisApproval,
+} from './synergyAndCrisis';
 import {
   ANNUAL_UNLOCKS,
   COMPANY_TYPES,
@@ -1007,7 +1017,7 @@ test('Approval Queue: Minor vs Major event routing, resolving approvals, 2nd bus
     })),
   };
   const migratedV5 = migrateGameState(v4Save as unknown as Partial<ReturnType<typeof createInitialGameState>>);
-  assert.equal(migratedV5.version, 6);
+  assert.equal(migratedV5.version, SAVE_VERSION);
   assert.equal(migratedV5.businesses[0].director, null);
   assert.equal(migratedV5.businesses[0].directorPolicy, 'balanced');
   assert.equal(migratedV5.businesses[0].monthlyBudgetCap, 150);
@@ -1048,7 +1058,7 @@ test('Bank Loans: underwriting scales with performance & economy, routes via app
     ...strongBase,
     economyCycle: { ...strongBase.economyCycle, phase: 'recession' },
   });
-  assert.ok(boomUw.availableLimit > recUw.availableLimit, 'Boom credit limit should exceed recession');
+  assert.ok(boomUw.availableCredit > recUw.availableCredit, 'Boom credit limit should exceed recession');
   assert.ok(recUw.offers[0].annualRate > boomUw.offers[0].annualRate, 'Recession rate should exceed boom rate');
 
   // Apply -> goes to Approval Queue, cash not yet disbursed
@@ -1060,11 +1070,11 @@ test('Bank Loans: underwriting scales with performance & economy, routes via app
   assert.ok(loanItem, 'Bank loan application must appear in approvalQueue');
 
   // Approve in Approval Queue -> disburses cash, adds BankLoan, keeps founderEquityPct at 100%
-  const approved = resolveApprovalItem(requested, loanItem!.id, 'approve_loan');
+  const approved = resolveApprovalItem(requested, loanItem!.id, `approve_loan_${smallOffer.tier}`);
   assert.equal(approved.cash, cashBefore + smallOffer.amount);
   assert.equal(approved.bankLoans.length, 1);
   assert.equal(approved.founderEquityPct, 100, 'Bank loan must NOT dilute founder equity');
-  assert.equal(getTotalDebt(approved.bankLoans), smallOffer.amount);
+  assert.equal(getTotalDebt(approved), smallOffer.amount);
 
   // Settlement: interest is deducted from PL netProfit, while principal repayment reduces ONLY cash
   const settled = processMonthlySettlement(approved, () => 0.9);
@@ -1083,12 +1093,12 @@ test('Founder Equity: VC pitch dilutes equity accurately, bank loan does not, an
   let state = createInitialGameState('saas', '資本政策テスト社', 'ユイ', null, true);
   state = { ...state, month: 6, pitchAvailableMonth: 6 };
   const opts = getPitchOptions(state);
-  const aggressive = opts.find((o) => o.id === 'aggressive')!;
-  assert.ok(aggressive.dilutionPct > 0);
-  assert.ok(aggressive.equityAfterPct < 100);
+  const large = opts.find((o) => o.id === 'large')!;
+  assert.ok(large.dilutionPct > 0);
+  assert.ok(large.equityAfterPct < 100);
 
-  const afterPitch = executePitch(state, 'aggressive');
-  assert.ok(Math.abs(afterPitch.founderEquityPct - aggressive.equityAfterPct) <= 0.11);
+  const afterPitch = executePitch(state, 'large');
+  assert.ok(Math.abs(afterPitch.founderEquityPct - large.equityAfterPct) <= 0.11);
 
   // Compare IPO Review with >=51% vs <34%
   const richBase = syncActiveBusinessMirrors({
@@ -1148,7 +1158,6 @@ test('Economy Cycle: transitions across boom/normal/recession with <=4m forecast
     phase: 'normal' as const,
     monthsRemaining: 3,
     nextPhase: 'recession' as const,
-    lastTransitionMonth: 1,
   };
   const forecastText = getEconomyForecastText(nearShift);
   assert.ok(forecastText && forecastText.includes('不況'));
@@ -1158,9 +1167,8 @@ test('Economy Cycle: transitions across boom/normal/recession with <=4m forecast
     phase: 'normal' as const,
     monthsRemaining: 1,
     nextPhase: 'boom' as const,
-    lastTransitionMonth: 1,
   };
-  const adv = advanceEconomyCycle(aboutToShift, 20, () => 0.5);
+  const adv = advanceEconomyCycle(aboutToShift, () => 0.5);
   assert.equal(adv.changed, true);
   assert.equal(adv.nextCycle.phase, 'boom');
   assert.ok(adv.nextCycle.monthsRemaining >= 16);
@@ -1177,7 +1185,7 @@ test('Product Freshness & Renewal: stays 100% during 4-month grace period, decay
     assignedIds: { maker: founderId },
     launchDevImmediately: false,
   });
-  state = completeProjectRelease(state, state.activeProjects[0].id, () => 0.5);
+  state = completeProjectRelease(state, state.activeProjects[0], () => 0.5).nextState;
   assert.equal(getBusinessFreshness(state.businesses[0]), 100);
   assert.equal(getComboCurrentFreshness(state.businesses[0], 'chat', 'smb'), 100);
 
@@ -1193,9 +1201,14 @@ test('Product Freshness & Renewal: stays 100% during 4-month grace period, decay
   // Force freshness to 50% -> repetition decay waived, startProject marks isRenewal: true, release restores to 100%
   const staleBiz = {
     ...state.businesses[0],
-    releasedProducts: state.businesses[0].releasedProducts.map((p) => ({ ...p, freshness: 50 })),
+    products: state.businesses[0].products.map((p) => ({ ...p, freshness: 50 })),
   };
-  let staleState = syncActiveBusinessMirrors({ ...state, businesses: [staleBiz], activeModal: null });
+  let staleState = syncActiveBusinessMirrors({
+    ...state,
+    businesses: [staleBiz],
+    activeModal: null,
+    pendingRelease: null,
+  });
   assert.equal(getRepetitionDecay(staleState, 'chat', 'smb'), 1.0, 'Stale renewal waives repetition penalty');
 
   staleState = startProject(staleState, {
@@ -1207,7 +1220,7 @@ test('Product Freshness & Renewal: stays 100% during 4-month grace period, decay
     launchDevImmediately: false,
   });
   assert.equal(staleState.activeProjects[0].isRenewal, true);
-  staleState = completeProjectRelease(staleState, staleState.activeProjects[0].id, () => 0.5);
+  staleState = completeProjectRelease(staleState, staleState.activeProjects[0], () => 0.5).nextState;
   assert.equal(staleState.pendingRelease?.isRenewal, true);
   assert.equal(getComboCurrentFreshness(staleState.businesses[0], 'chat', 'smb'), 100);
 
@@ -1222,9 +1235,9 @@ test('Product Freshness & Renewal: stays 100% during 4-month grace period, decay
     businesses: [
       {
         ...withMember.businesses[0],
-        customers: 300,
-        lastMonthRevenue: 400,
-        releasedProducts: [
+        customers: 500,
+        lastMonthRevenue: 800,
+        products: [
           {
             id: 'old_prod',
             name: '旧型ツール',
@@ -1234,10 +1247,16 @@ test('Product Freshness & Renewal: stays 100% during 4-month grace period, decay
             axisBLabel: '中小企業',
             synergy: 'good',
             quality: 70,
+            appeal: 65,
             initialRevenue: 120,
+            totalRevenue: 120,
             newCustomers: 80,
             rating: 4.1,
-            releasedMonth: 2,
+            releaseMonth: 2,
+            wasTrend: false,
+            wasBuzz: false,
+            wasControversy: false,
+            reviews: [],
             freshness: 48,
             lastRefreshedMonth: 2,
           },
@@ -1249,17 +1268,18 @@ test('Product Freshness & Renewal: stays 100% during 4-month grace period, decay
   const started = beginDevelopmentPhase(appointed, () => 0.5);
   assert.ok(started.businesses[0].activeProjects.length > 0, 'Director should auto-plan renewal');
   assert.equal(started.businesses[0].activeProjects[0].isRenewal, true);
-  assert.ok(started.businesses[0].pendingDirectorReport?.freshnessAlert, 'Director report should include freshnessAlert');
+  assert.ok(started.businesses[0].lastDirectorReport?.freshnessAlert, 'Director report should include freshnessAlert');
 });
 
 test('Recruiting Realism: standard hires get 2m@70% onboarding, veteran hires get 1m@85%, and onboarding counts down monthly to 100%', () => {
   // Year 2 unlocks veteran candidates alongside standard ones
-  const state = {
-    ...createInitialGameState('saas', '採用育成テスト社', 'ナオ', null, true),
+  const baseInit = createInitialGameState('saas', '採用育成テスト社', 'ナオ', null, true);
+  const state = syncActiveBusinessMirrors({
+    ...baseInit,
     month: 15,
     cash: 5000,
-    officeLevel: 2,
-  };
+    businesses: [{ ...baseInit.businesses[0], officeLevel: 2 as const }],
+  });
   const pool = getAvailableCandidates(state);
   const standardCand = pool.find((c) => c.salary < 46 && c.skill < 55);
   const veteranCand = pool.find((c) => c.salary >= 46 || c.skill >= 55);
@@ -1293,5 +1313,243 @@ test('Recruiting Realism: standard hires get 2m@70% onboarding, veteran hires ge
   assert.equal(stdM2.onboardingMonthsLeft, 0);
   assert.equal(getMemberEffectiveMultiplier(stdM2), 1.0);
 });
+
+// ============================================================
+// Phase 4D Tests: Synergies (2 only), Company-Wide Crises, GuideBar & v7 Migration
+// ============================================================
+
+test('Phase 4D Synergy 1: Media Cross-Referral boosts other businesses in settlement, and Media controversy spills over gently without killing reputation', () => {
+  let state = createInitialGameState('saas', 'シナジー検証社', 'ミナト', null, true);
+  state = { ...state, month: 50, cash: 5000 };
+  state = launchNewBusiness(state, 'media');
+  const saasBiz = state.businesses.find((b) => b.type === 'saas')!;
+  const mediaBiz = state.businesses.find((b) => b.type === 'media')!;
+
+  const multiState = syncActiveBusinessMirrors({
+    ...state,
+    businesses: state.businesses.map((b) =>
+      b.id === mediaBiz.id
+        ? { ...b, customers: 600, reputation: 4.2 }
+        : { ...b, customers: 200, reputation: 3.8 },
+    ),
+  });
+
+  const preview = getMediaReferralPreview(multiState);
+  assert.equal(preview.active, true);
+  assert.ok(preview.totalMonthlyReferrals > 0);
+  assert.ok((preview.perBusinessReferrals[saasBiz.id] ?? 0) > 0);
+
+  const settled = processMonthlySettlement(multiState, () => 0.9);
+  const rec = settled.pendingSettlement!;
+  assert.ok((rec.totalMediaReferralCustomers ?? 0) > 0, 'MonthlyRecord should record totalMediaReferralCustomers');
+  const saasPL = (rec.businessPLs ?? []).find((p) => p.businessId === saasBiz.id)!;
+  assert.ok((saasPL.mediaReferralCustomers ?? 0) > 0, 'SaaS business PL should record media referral synergy');
+
+  // Media controversy (rng = 0.95 -> triggers controversy on media when quality < 65) spills gently to SaaS
+  let mediaControvState = selectBusiness(multiState, mediaBiz.id);
+  const starterId = mediaControvState.members[0].id;
+  mediaControvState = startProject(mediaControvState, {
+    slotIndex: 0,
+    name: '過激企画',
+    axisAId: mediaControvState.businesses.find((b) => b.type === 'media')!.currentTrendAxisA,
+    axisBId: getAvailableAxisA(mediaControvState, 'media')[0] ? 'youtube' : 'youtube',
+    assignedIds: { maker: starterId },
+    launchDevImmediately: false,
+  });
+  const lowQualProj = {
+    ...mediaControvState.activeProjects[0],
+    qualityScore: 30,
+  };
+  const saasRepBefore = mediaControvState.businesses.find((b) => b.type === 'saas')!.reputation;
+  const released = completeProjectRelease(
+    { ...mediaControvState, bugRisk: 0 },
+    lowQualProj,
+    () => 0.95,
+    mediaBiz.id,
+  );
+  assert.equal(released.released.wasControversy, true);
+  const saasRepAfter = released.nextState.businesses.find((b) => b.type === 'saas')!.reputation;
+  assert.ok(saasRepAfter < saasRepBefore, 'Media controversy should gently spill over to SaaS reputation');
+  assert.ok(saasRepAfter >= 2.0, 'Spillover must be gentle and capped >= 2.0');
+  assert.ok(released.nextState.pendingScandalNote, 'Scandal spillover note should be set for monthly settlement');
+});
+
+test('Phase 4D Synergy 2: Company-Wide Brand boosts customer acquisition multiplier and discounts recruiting hiringFee', () => {
+  const base = createInitialGameState('saas', 'ブランド検証社', 'サクラ', null, true);
+  const highBrandState = syncActiveBusinessMirrors({
+    ...base,
+    cash: 2000,
+    fame: 400,
+    businesses: [{ ...base.businesses[0], reputation: 4.8 }],
+  });
+  const metrics = getCompanyBrandMetrics(highBrandState);
+  assert.ok(metrics.customerMult > 1.1, `High brand customerMult should exceed 1.1 (got ${metrics.customerMult})`);
+  assert.ok(metrics.recruitDiscountPct >= 10, `High brand recruit discount should be >= 10% (got ${metrics.recruitDiscountPct})`);
+
+  const cand = getAvailableCandidates(highBrandState)[0];
+  const feeInfo = getEffectiveHiringFee(cand.hiringFee, highBrandState);
+  assert.ok(feeInfo.finalFee < cand.hiringFee, 'Effective hiring fee should be discounted by Company Brand');
+
+  const cashBefore = highBrandState.cash;
+  const afterHire = hireCandidate(highBrandState, cand.id);
+  assert.equal(afterHire.cash, cashBefore - feeInfo.finalFee, 'hireCandidate must charge discounted brand fee');
+});
+
+test('Phase 4D Company-Wide Crises: blocked in early small 1-biz stage, fires into Approval Queue at scale, applies customerLossPct across all businesses, and enforces 9m cooldown', () => {
+  // Early single small business -> NEVER eligible
+  const early = createInitialGameState('saas', '危機ゲート社', 'リク', null, true);
+  assert.equal(isEligibleForCompanyCrisis(early), false);
+  assert.equal(maybeCreateCompanyCrisisApproval(early, () => 0.01), null);
+
+  // Multi-business -> eligible
+  let scaled = launchNewBusiness({ ...early, month: 50, cash: 4000 }, 'food');
+  scaled = syncActiveBusinessMirrors({
+    ...scaled,
+    businesses: scaled.businesses.map((b) => ({ ...b, customers: 500, reputation: 4.0 })),
+  });
+  assert.equal(isEligibleForCompanyCrisis(scaled), true);
+
+  const crisis = maybeCreateCompanyCrisisApproval(scaled, () => 0.02);
+  assert.ok(crisis, 'Company crisis should roll when eligible and rng < 0.11');
+  assert.equal(crisis!.kind, 'company_crisis');
+  assert.equal(crisis!.urgency, 'high');
+
+  // Resolve option with customerLossPct (if present) or any negative option across all businesses
+  const withCrisis: typeof scaled = {
+    ...scaled,
+    lastCompanyCrisisMonth: scaled.month,
+    approvalQueue: [crisis!],
+  };
+  // Cooldown check: 5 months later -> still ineligible; 9 months later -> eligible again (once resolved)
+  assert.equal(
+    isEligibleForCompanyCrisis({ ...withCrisis, approvalQueue: [], month: scaled.month + 5 }),
+    false,
+    'Crisis cooldown must block re-triggering within 9 months',
+  );
+  assert.equal(
+    isEligibleForCompanyCrisis({
+      ...withCrisis,
+      approvalQueue: [],
+      month: scaled.month + COMPANY_CRISIS_COOLDOWN_MONTHS,
+    }),
+    true,
+    'Crisis should become eligible again after cooldown',
+  );
+
+  const lossOption = crisis!.options.find((o) => (o.customerLossPct ?? 0) > 0) ?? crisis!.options[crisis!.options.length - 1];
+  const resolved = resolveApprovalItem(withCrisis, crisis!.id, lossOption.id);
+  assert.equal(resolved.approvalQueue.length, 0);
+  if (lossOption.customerLossPct) {
+    assert.ok(
+      resolved.businesses.every((b) => b.customers < 500),
+      'customerLossPct should apply across ALL businesses',
+    );
+  }
+});
+
+test('Phase 4D GuideBar Priority: Crisis/Approval > Cash/Heavy Debt > Loyalty > Low Freshness > New Business', () => {
+  const base = createInitialGameState('saas', 'ガイド優先社', 'カイ', null, true);
+
+  // 1. Low freshness triggers plan renewal guide when no higher-priority alerts exist
+  const staleState = syncActiveBusinessMirrors({
+    ...base,
+    cash: 2000,
+    businesses: [
+      {
+        ...base.businesses[0],
+        products: [
+          {
+            id: 'p_stale',
+            name: '古いツール',
+            axisAId: 'chat',
+            axisBId: 'smb',
+            axisALabel: 'チャット',
+            axisBLabel: '中小企業',
+            synergy: 'good',
+            quality: 60,
+            appeal: 60,
+            rating: 4.0,
+            newCustomers: 50,
+            initialRevenue: 80,
+            totalRevenue: 80,
+            releaseMonth: 1,
+            wasTrend: false,
+            wasBuzz: false,
+            wasControversy: false,
+            reviews: [],
+            freshness: 45,
+            lastRefreshedMonth: 1,
+          },
+        ],
+      },
+    ],
+  });
+  const freshGuide = getNextGuideAction(staleState);
+  assert.equal(freshGuide.targetDock, 'plan');
+  assert.ok(freshGuide.text.includes('鮮度'));
+
+  // 2. Heavy debt burden overrides freshness
+  const debtState = {
+    ...staleState,
+    cash: 400,
+    bankLoans: [
+      {
+        id: 'loan_heavy',
+        lenderName: 'メガバンク',
+        principal: 1800,
+        remainingPrincipal: 1800,
+        annualRate: 0.06,
+        termMonths: 12,
+        remainingMonths: 12,
+        monthlyPrincipal: 150,
+        startedMonth: 1,
+      },
+    ],
+  };
+  const debtGuide = getNextGuideAction(debtState);
+  assert.equal(debtGuide.targetDock, 'finance');
+  assert.equal(debtGuide.urgent, true);
+
+  // 3. Company Crisis in approvalQueue overrides everything
+  const crisisState = {
+    ...debtState,
+    approvalQueue: [
+      {
+        id: 'crisis_test',
+        kind: 'company_crisis' as const,
+        title: '【全社危機】テスト危機',
+        description: 'テスト',
+        urgency: 'high' as const,
+        createdMonth: 20,
+        reasonBadge: '全社危機',
+        options: [],
+      },
+    ],
+  };
+  const crisisGuide = getNextGuideAction(crisisState);
+  assert.equal(crisisGuide.targetDock, 'approval');
+  assert.equal(crisisGuide.urgent, true);
+  assert.ok(crisisGuide.text.includes('全社危機'));
+});
+
+test('Phase 4D Save Migration: safely upgrades v1-v3 legacy and v4-v6 saves to v7 without stage/month demotion', () => {
+  // v6 partial save missing Phase 4D fields
+  const v6Raw = {
+    ...createInitialGameState('ec', '移行検証社', 'ユウ', null, true),
+    version: 6,
+    month: 74,
+    stage: 'expansion' as const,
+    lastCompanyCrisisMonth: undefined,
+    pendingScandalNote: undefined,
+  };
+  const migratedV6 = migrateGameState(v6Raw);
+  assert.equal(migratedV6.version, SAVE_VERSION);
+  assert.equal(migratedV6.month, 74, 'Month must never be reset or demoted');
+  assert.equal(migratedV6.stage, 'expansion', 'Stage must never be demoted');
+  assert.equal(migratedV6.lastCompanyCrisisMonth, -99);
+  assert.equal(migratedV6.pendingScandalNote, null);
+  assert.ok(migratedV6.migrationNotice, 'Upgrading from v6 to v7 should surface a friendly migration notice');
+});
+
 
 

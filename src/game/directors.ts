@@ -27,6 +27,7 @@ import {
   getComboCurrentFreshness,
   getOnboardingConfig,
 } from './realism';
+import { getEffectiveHiringFee } from './synergyAndCrisis';
 
 export type RngFn = () => number;
 
@@ -566,11 +567,14 @@ export function executeDirectorAutoManagement(
         getCandidateUnlockYear(c) <= year &&
         c.hiringFee <= LARGE_INVESTMENT_FIXED_THRESHOLD,
     );
-    const affordablePool = pool.filter((c) => c.hiringFee <= remainingBudget);
+    const affordablePool = pool.filter(
+      (c) => getEffectiveHiringFee(c.hiringFee, state).finalFee <= remainingBudget,
+    );
     if (affordablePool.length > 0 && (policyMeta.wantsHire || nextMembers.length < 2)) {
       // Pick best value within budget
       affordablePool.sort((a, b) => b.skill + b.speed - (a.skill + a.speed));
       const chosen = affordablePool[0];
+      const feeInfo = getEffectiveHiringFee(chosen.hiringFee, state);
       const hiringTier = getCandidateHiringTier(chosen);
       const onboardCfg = getOnboardingConfig(hiringTier);
       const newMember: Member = {
@@ -586,7 +590,7 @@ export function executeDirectorAutoManagement(
         monthsWithoutRest: 0,
         monthsWithoutRaise: 0,
         salary: chosen.salary,
-        hiringFee: chosen.hiringFee,
+        hiringFee: feeInfo.finalFee,
         personality: chosen.personality,
         bio: chosen.bio,
         appearance: chosen.appearance,
@@ -598,10 +602,12 @@ export function executeDirectorAutoManagement(
       nextMembers = [...nextMembers, newMember];
       hiredCandidateId = chosen.id;
       hiredMemberName = chosen.name;
-      remainingBudget -= chosen.hiringFee;
-      totalSpent += chosen.hiringFee;
+      remainingBudget -= feeInfo.finalFee;
+      totalSpent += feeInfo.finalFee;
+      const discountText =
+        feeInfo.discountPct > 0 ? `・ブランド割-${feeInfo.discountPct}%` : '';
       summaryLines.push(
-        `採用：${chosen.name}（${onboardCfg.badge}・採用費${chosen.hiringFee}万）を予算内で採用。`,
+        `採用：${chosen.name}（${onboardCfg.badge}・採用費${feeInfo.finalFee}万${discountText}）を予算内で採用。`,
       );
     } else if (pool.length > 0 && policyMeta.wantsHire) {
       shortageNotes.push(`採用見送り（予算残${remainingBudget}万では採用費不足）`);
@@ -929,75 +935,6 @@ export function generateMonthlyApprovalItems(
         });
       }
     }
-  }
-
-  // 3. Company-Wide Crisis Event (multi-business spillover / high impact)
-  const hasCrisis = existing.some((i) => i.kind === 'company_crisis');
-  if (!hasCrisis && state.month >= 10 && rng() < 0.22) {
-    const crisisPool: Omit<ApprovalQueueItem, 'id' | 'createdMonth'>[] = [
-      {
-        kind: 'company_crisis',
-        title: '【全社危機】全社ブランドを揺るがすSNS炎上・品質疑惑',
-        description:
-          '一部顧客の投稿をきっかけに会社全体への批判が拡散中。複数事業に波及する恐れがあり、全社対応の決裁が必要です。',
-        costAmount: 240,
-        urgency: 'high',
-        reasonBadge: '全社級危機・評判影響大',
-        options: [
-          {
-            id: 'full_compensation',
-            label: '公式謝罪と全面補償・第三者監査（-240万）',
-            hint: '現金-240万 / 全社評判ダメージを最小化(+0.10)',
-            cashDelta: -240,
-            reputationDelta: 0.1,
-            outcomeText: '迅速かつ誠実な全社対応が評価され、かえって信頼を取り戻した！',
-          },
-          {
-            id: 'minimal_statement',
-            label: '声明発表のみで支出を抑える（支出0）',
-            hint: '支出0 / 全社評判-0.40・顧客離脱リスク',
-            reputationDelta: -0.4,
-            customersDelta: -80,
-            outcomeText: '対応の遅さが批判され、全社ブランド評判と顧客数に痛手を受けた…。',
-          },
-        ],
-      },
-      {
-        kind: 'company_crisis',
-        title: '【全社危機】共通決済・セキュリティ基盤の緊急脆弱性',
-        description:
-          '全事業が利用している共通インフラに重大な脆弱性が判明。即時の緊急改修か、一時停止による応急処置か判断が求められています。',
-        costAmount: 320,
-        urgency: 'high',
-        reasonBadge: '全社級危機・事故防止',
-        options: [
-          {
-            id: 'emergency_patch',
-            label: '専門ベンダー投入で無停止改修（-320万）',
-            hint: '現金-320万 / 評判+0.05・忠誠度+4',
-            cashDelta: -320,
-            reputationDelta: 0.05,
-            loyaltyDelta: 4,
-            outcomeText: '専門チームとの連携で事故を未然に防ぎ、顧客と社員の信頼を守り抜いた。',
-          },
-          {
-            id: 'halt_and_fix',
-            label: 'サービス一時停止して自社復旧（-60万）',
-            hint: '現金-60万 / 全社評判-0.35・忠誠度-6',
-            cashDelta: -60,
-            reputationDelta: -0.35,
-            loyaltyDelta: -6,
-            outcomeText: '大規模メンテナンスによる機会損失と評判低下が発生したが、致命傷は避けた。',
-          },
-        ],
-      },
-    ];
-    const picked = crisisPool[Math.floor(rng() * crisisPool.length)];
-    added.push({
-      ...picked,
-      id: `crisis_m${state.month}_${Math.floor(rng() * 1000)}`,
-      createdMonth: state.month,
-    });
   }
 
   return added;

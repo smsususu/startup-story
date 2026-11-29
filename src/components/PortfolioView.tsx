@@ -22,6 +22,7 @@ import {
   getBusinessFreshness,
   getTotalDebt,
 } from '../game/realism';
+import { getCompanyBrandMetrics, getMediaReferralPreview } from '../game/synergyAndCrisis';
 import { CompanyTypeId, GameState } from '../game/types';
 
 interface PortfolioViewProps {
@@ -45,6 +46,8 @@ export function PortfolioView({
   const totalAR = getTotalAccountsReceivable(state);
   const totalDebt = getTotalDebt(state);
   const econMeta = ECONOMY_CYCLE_META[state.economyCycle?.phase ?? 'normal'];
+  const mediaRef = getMediaReferralPreview(state);
+  const brand = getCompanyBrandMetrics(state);
   const canOpenSlot = state.businesses.length < maxBiz && unopened.length > 0;
   const isDecision = state.phase === 'decision';
 
@@ -143,6 +146,38 @@ export function PortfolioView({
           <span>
             景気 <strong className="text-[#1e1b18]">{econMeta.label}</strong>
           </span>
+        </div>
+      </div>
+
+      {/* Synergy & Company-Wide Brand Card (2 simple synergies only) */}
+      <div
+        data-testid="synergy-brand-card"
+        className="pixel-panel p-2.5 rounded-lg bg-[#fdfbf7] flex flex-col gap-1.5 text-[11px]"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-extrabold text-[12px] text-[#1e1b18]">事業間シナジー＆全社ブランド</span>
+          <span className="font-num font-extrabold px-1.5 py-0.5 rounded bg-amber-100 border border-amber-500 text-amber-950">
+            ブランド {brand.grade}（{brand.label}）
+          </span>
+        </div>
+        <div
+          className={`p-2 rounded border ${
+            mediaRef.active
+              ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+              : 'bg-stone-50 border-stone-300 text-stone-700'
+          }`}
+        >
+          <div className="font-extrabold">
+            ① 送客シナジー{mediaRef.active ? `（発動中：月+${mediaRef.totalMonthlyReferrals.toLocaleString()}人）` : '（未発動）'}
+          </div>
+          <div className="leading-snug mt-0.5">{mediaRef.summaryText}</div>
+        </div>
+        <div className="p-2 rounded border bg-sky-50 border-sky-300 text-sky-950">
+          <div className="font-extrabold">② 全社ブランド効果（評判★{state.reputation.toFixed(1)} · 知名度{state.fame}）</div>
+          <div className="font-num font-bold mt-0.5">{brand.summary}</div>
+          <div className="text-[10px] text-sky-900 mt-0.5">
+            ※1事業の炎上・不具合は他事業の評判にも緩やかに波及します。
+          </div>
         </div>
       </div>
 
@@ -278,7 +313,7 @@ export function PortfolioView({
         {unopened.length === 0 ? (
           <div className="p-2.5 bg-emerald-50 border border-emerald-500 rounded text-[12px] font-bold text-emerald-950 flex items-center gap-1.5">
             <TrendingUp className="w-4 h-4 shrink-0" />
-            全4事業を運営中！複数事業のシナジーではなく各事業の黒字と現金管理でIPO審査へ挑みましょう。
+            全4事業を運営中！メディア送客シナジーと全社ブランドを活かし、IPO審査へ挑みましょう。
           </div>
         ) : !canOpenSlot ? (
           <div className="p-2.5 bg-stone-100 border border-stone-300 rounded text-[12px] text-stone-700 flex items-start gap-2">

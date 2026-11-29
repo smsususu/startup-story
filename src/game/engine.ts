@@ -89,8 +89,15 @@ import {
   getTotalDebt,
   sanitizeEconomyCycle,
 } from './realism';
+import {
+  calculateScandalSpillover,
+  getCompanyBrandMetrics,
+  getEffectiveHiringFee,
+  getMediaReferralPreview,
+  maybeCreateCompanyCrisisApproval,
+} from './synergyAndCrisis';
 
-export const SAVE_VERSION = 6;
+export const SAVE_VERSION = 7;
 export const SAVE_STORAGE_KEY = 'startup_ichidaiki_save_v1';
 export const NGPLUS_STORAGE_KEY = 'startup_ichidaiki_ngplus_v1';
 
@@ -638,6 +645,9 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
       '事業制へアップデート済：既存データは「第1事業」に引き継ぎました。';
   } else {
     businesses = raw.businesses!.map((b, i) => sanitizeBusinessUnit(b, i, year));
+    if (typeof raw.version === 'number' && raw.version < SAVE_VERSION && !migrationNotice) {
+      migrationNotice = 'セーブデータを最新バージョンへ安全に移行し、不足項目を初期補完しました！';
+    }
   }
 
   const activeBusinessId =
@@ -762,6 +772,9 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
         : 100,
     economyCycle: sanitizeEconomyCycle(raw.economyCycle),
     ipoControlOutcome: raw.ipoControlOutcome ?? null,
+    lastCompanyCrisisMonth:
+      typeof raw.lastCompanyCrisisMonth === 'number' ? raw.lastCompanyCrisisMonth : -99,
+    pendingScandalNote: raw.pendingScandalNote ?? null,
   };
 
   return syncActiveBusinessMirrors(migrated);
@@ -927,6 +940,8 @@ export function createInitialGameState(
     founderEquityPct: 100,
     economyCycle: createInitialEconomyCycle(),
     ipoControlOutcome: null,
+    lastCompanyCrisisMonth: -99,
+    pendingScandalNote: null,
   };
 
   return applyFameUnlocks(syncActiveBusinessMirrors(state));
@@ -1731,6 +1746,7 @@ export function completeProjectRelease(
 
   const campaignMult = state.majorCampaignActive ? 1.2 : 1.0;
   const ecoMeta = ECONOMY_CYCLE_META[state.economyCycle?.phase ?? 'normal'];
+  const brand = getCompanyBrandMetrics(state);
   const baseDemand =
     (65 + quality * 1.4 + appeal * 1.3 + state.fame * 0.6) *
     synergyMult *
@@ -1741,6 +1757,7 @@ export function completeProjectRelease(
     buzzMult *
     state.environment.customerMult *
     ecoMeta.customerMult *
+    brand.customerMult *
     overseasMult *
     campaignMult;
 
@@ -1894,25 +1911,20 @@ export function completeProjectRelease(
     6 + rating * 2.5 + (synergy === 'god' ? 10 : 0) + (wasBuzz ? 16 : 0) + (wasTrend ? 5 : 0),
   );
 
-  let nextState = updateBusinessById(
-    {
-      ...state,
-      cash: state.cash + immediateCash,
-      fame: state.fame + fameGain,
-      totalRevenueAccum: state.totalRevenueAccum + initialRevenue,
-      pendingRelease: state.pendingRelease ?? released,
-      activeModal: state.activeModal ?? 'release',
-      eventQueue:
-        state.activeModal && state.activeModal !== 'release'
-          ? [...state.eventQueue, 'release']
-          : state.eventQueue,
-      recentLog: [
-        `【${targetBiz.name}】「${released.name}」リリース！売上+${initialRevenue}万（即時入金+${immediateCash}万）・新規${cfg.customerLabel}+${newCustomers}${cfg.customerUnit}`,
-        ...state.recentLog.slice(0, 14),
-      ],
-    },
-    targetBiz.id,
-    (biz) => {
+  // Gentle, capped reputation spillover to other businesses on scandal/bug accident
+  const hasSpillover = (wasControversy || hadBugAccident) && state.businesses.length >= 2;
+  const spilloverInfo = hasSpillover
+    ? calculateScandalSpillover(targetBiz.type, wasControversy ? 'major' : 'minor')
+    : null;
+
+  const releaseLogs = [
+    `【${targetBiz.name}】「${released.name}」リリース！売上+${initialRevenue}万（即時入金+${immediateCash}万）・新規${cfg.customerLabel}+${newCustomers}${cfg.customerUnit}`,
+    ...(spilloverInfo ? [`【全社影響】${spilloverInfo.label}`] : []),
+    ...state.recentLog.slice(0, 14),
+  ];
+
+  const updatedBusinessesAfterRelease = state.businesses.map((biz) => {
+    if (biz.id === targetBiz.id) {
       // Refresh freshness on matching combo (renewal -> 100%) or mildly revitalize lineup on new release (+12%)
       const refreshedPrev = biz.products.map((p) => {
         const sameCombo = getComboKey(p.axisAId, p.axisBId) === comboKey;
@@ -1937,8 +1949,35 @@ export function completeProjectRelease(
         products: [...refreshedPrev, released],
         discoveredCombos: updatedCombos,
       };
-    },
-  );
+    }
+    if (spilloverInfo) {
+      // Floor at 2.0 so 1 business mistake never kills another business
+      const nextOtherRep =
+        Math.round(Math.max(2.0, Math.min(5.0, biz.reputation + spilloverInfo.repDeltaOther)) * 100) /
+        100;
+      return {
+        ...biz,
+        reputation: nextOtherRep,
+      };
+    }
+    return biz;
+  });
+
+  let nextState = syncActiveBusinessMirrors({
+    ...state,
+    cash: state.cash + immediateCash,
+    fame: state.fame + fameGain,
+    totalRevenueAccum: state.totalRevenueAccum + initialRevenue,
+    pendingRelease: state.pendingRelease ?? released,
+    pendingScandalNote: spilloverInfo?.label ?? state.pendingScandalNote ?? null,
+    activeModal: state.activeModal ?? 'release',
+    eventQueue:
+      state.activeModal && state.activeModal !== 'release'
+        ? [...state.eventQueue, 'release']
+        : state.eventQueue,
+    businesses: updatedBusinessesAfterRelease,
+    recentLog: releaseLogs.slice(0, 16),
+  });
 
   nextState = applyFameUnlocks(nextState);
   nextState = evaluateStageAndAchievements(nextState);
@@ -2203,6 +2242,9 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
   let primaryShareForRecord = 10;
   let primaryCompShares: { id: string; name: string; share: number }[] = [];
 
+  const mediaRef = getMediaReferralPreview(state);
+  const brand = getCompanyBrandMetrics(state);
+
   for (const biz of state.businesses) {
     const cfg = COMPANY_TYPES[biz.type];
     const fixed = getBusinessFixedCost(biz, state);
@@ -2286,12 +2328,21 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
       nextPendingRivalEffect = null;
     }
 
-    // Customer retention
+    // Customer retention + Media Cross-Referral Synergy + gentle Company-Wide Brand boost
     const churnRate = clamp((100 - biz.retentionRate) / 100, 0.03, 0.45);
     const organicGrowth = biz.reputation >= 3.8 ? Math.round(biz.customers * 0.06) : 0;
+    const referralBonus = mediaRef.perBusinessReferrals[biz.id] ?? 0;
+    const brandOrganic =
+      brand.customerMult > 1 ? Math.round(biz.customers * (brand.customerMult - 1) * 0.25) : 0;
     const retainedCustomers = Math.max(
       0,
-      Math.round(biz.customers * (1 - churnRate * 0.35) + organicGrowth - rivalBaseDrain),
+      Math.round(
+        biz.customers * (1 - churnRate * 0.35) +
+          organicGrowth +
+          referralBonus +
+          brandOrganic -
+          rivalBaseDrain,
+      ),
     );
 
     // Members monthly fatigue, loyalty & onboarding countdown update
@@ -2383,6 +2434,8 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
       customers: retainedCustomers,
       reputation: biz.reputation,
       marketShare: nextMarketShare,
+      mediaReferralCustomers: referralBonus,
+      brandCustomerMult: brand.customerMult,
     });
 
     nextBusinesses.push({
@@ -2484,6 +2537,10 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     loanPrincipalRepayment: loanSvc.totalPrincipal,
     endingDebt,
     economyPhase: state.economyCycle?.phase ?? 'normal',
+    totalMediaReferralCustomers: mediaRef.totalMonthlyReferrals,
+    companyBrandMultiplier: brand.customerMult,
+    brandRecruitDiscountPct: brand.recruitDiscountPct,
+    scandalSpilloverNote: state.pendingScandalNote ?? undefined,
   };
 
   // Check funding milestone
@@ -2706,6 +2763,7 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     pendingAnnualUnlock,
     pendingIpoReview,
     pendingEvent,
+    pendingScandalNote: null,
     totalRevenueAccum: state.totalRevenueAccum + totalRecurringRevenue,
     consecutiveProfitMonths: netProfitAfterInterest > 0 ? state.consecutiveProfitMonths + 1 : 0,
     activeModal: state.activeModal ?? 'settlement',
@@ -2713,15 +2771,32 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     recentLog: [primaryHeadline || activeBizAfter.industryNews, ...logs].slice(0, 16),
   });
 
-  // Roll high-stakes approval queue items (Large Investments / Company Crises / Director Crises)
+  // Roll high-stakes approval queue items (Large Investments / Director Crises)
   const newApprovals: ApprovalQueueItem[] = generateMonthlyApprovalItems(preApprovalState, rng);
+  // Roll low-frequency scale-gated Company-Wide Crisis (0-1/year, never in early small 1-biz stage)
+  const crisisItem = maybeCreateCompanyCrisisApproval(
+    {
+      ...preApprovalState,
+      approvalQueue: [...preApprovalState.approvalQueue, ...newApprovals],
+    },
+    rng,
+  );
+  if (crisisItem) {
+    newApprovals.unshift(crisisItem);
+  }
+
   let nextState: GameState =
     newApprovals.length > 0
       ? {
           ...preApprovalState,
+          lastCompanyCrisisMonth: crisisItem
+            ? state.month
+            : (preApprovalState.lastCompanyCrisisMonth ?? -99),
           approvalQueue: [...preApprovalState.approvalQueue, ...newApprovals].slice(0, 6),
           recentLog: [
-            `【決裁起案】${newApprovals[0].title}`,
+            crisisItem
+              ? `【全社危機】${crisisItem.title} 社長決裁キューへ起案されました！`
+              : `【決裁起案】${newApprovals[0].title}`,
             ...preApprovalState.recentLog.slice(0, 15),
           ],
         }
@@ -3079,13 +3154,16 @@ export function hireCandidate(state: GameState, candidateId: string): GameState 
   if (state.recruitedIds.includes(candidateId)) return state;
   const tmpl = CANDIDATE_POOL.find((c) => c.id === candidateId);
   if (!tmpl) return state;
-  if (state.cash < tmpl.hiringFee) return state;
+
+  const feeInfo = getEffectiveHiringFee(tmpl.hiringFee, state);
+  if (state.cash < feeInfo.finalFee) return state;
 
   const hiringTier = getCandidateHiringTier(tmpl);
   const onboardCfg = getOnboardingConfig(hiringTier);
 
   const newMember: Member = {
     ...tmpl,
+    hiringFee: feeInfo.finalFee,
     level: 1,
     exp: 0,
     fatigue: 0,
@@ -3098,13 +3176,15 @@ export function hireCandidate(state: GameState, candidateId: string): GameState 
     onboardingTotalMonths: onboardCfg.months,
   };
 
+  const brandNote = feeInfo.discountPct > 0 ? `・ブランド割-${feeInfo.discountPct}%` : '';
+
   const nextState = updateActiveBusiness(
     {
       ...state,
-      cash: state.cash - tmpl.hiringFee,
+      cash: state.cash - feeInfo.finalFee,
       recruitedIds: [...state.recruitedIds, candidateId],
       recentLog: [
-        `【${active.name}】${tmpl.name}（${onboardCfg.badge}・${onboardCfg.shortDesc}・紹介費${tmpl.hiringFee}万）を採用しました！`,
+        `【${active.name}】${tmpl.name}（${onboardCfg.badge}・${onboardCfg.shortDesc}・紹介費${feeInfo.finalFee}万${brandNote}）を採用しました！`,
         ...state.recentLog.slice(0, 14),
       ],
     },
@@ -3433,6 +3513,9 @@ export function resolveApprovalItem(
         : option.customersDelta;
       nextCust = Math.max(0, nextCust + shareCust);
     }
+    if (option.customerLossPct && option.customerLossPct > 0) {
+      nextCust = Math.max(0, Math.round(nextCust * (1 - option.customerLossPct)));
+    }
     if (option.officeLevelTarget && isTarget && option.officeLevelTarget > nextOffice) {
       nextOffice = option.officeLevelTarget;
     }
@@ -3470,6 +3553,9 @@ export function resolveApprovalItem(
   }
   if (option.customersDelta) {
     deltas.push(`顧客 ${option.customersDelta > 0 ? '+' : ''}${option.customersDelta}`);
+  }
+  if (option.customerLossPct && option.customerLossPct > 0) {
+    deltas.push(`顧客 -${Math.round(option.customerLossPct * 100)}%`);
   }
   if (option.officeLevelTarget) {
     deltas.push(`拠点Lv.${option.officeLevelTarget}へ拡張`);
@@ -3653,13 +3739,41 @@ export function getNextGuideAction(state: GameState): {
     };
   }
 
-  // Decision Phase (clock paused)
+  // Decision Phase (clock paused) — Priority: ① Unresolved Approvals (Crisis first) ② Cash / Debt ③ Loyalty ④ Freshness ⑤ New Biz ⑥ Plan
   if (state.approvalQueue.length > 0) {
+    const hasCrisis = state.approvalQueue.some((i) => i.kind === 'company_crisis');
     const hasUrgent = state.approvalQueue.some((i) => i.urgency === 'high');
     return {
-      text: `未処理の決裁が${state.approvalQueue.length}件あります！確認しましょう`,
+      text: hasCrisis
+        ? '全社危機が発生！決裁キューで緊急対応を選んでください'
+        : `未処理の決裁が${state.approvalQueue.length}件あります！確認しましょう`,
       targetDock: 'approval',
-      urgent: hasUrgent,
+      urgent: hasCrisis || hasUrgent,
+    };
+  }
+
+  const loanObl = getMonthlyLoanObligationPreview(state.bankLoans ?? []);
+  const estRev = estimateRecurringMonthlyRevenue(state);
+  const heavyDebtBurden =
+    loanObl.totalCashOut > 0 &&
+    (loanObl.totalCashOut >= Math.max(120, estRev * 0.35) ||
+      (state.cash > 0 && loanObl.totalCashOut >= state.cash * 0.22));
+
+  if (runway.months !== null && runway.months < 2.8) {
+    return {
+      text:
+        state.month >= state.pitchAvailableMonth
+          ? '現金ピンチ！VC調達や銀行融資で資金を確保しましょう'
+          : '現金ピンチ！銀行融資やコスト見直しを確認しましょう',
+      targetDock: 'finance',
+      urgent: true,
+    };
+  }
+  if (heavyDebtBurden) {
+    return {
+      text: `返済負担が重め（月${loanObl.totalCashOut}万）！資金繰りとキャッシュを確認`,
+      targetDock: 'finance',
+      urgent: true,
     };
   }
   if (lowLoyalty) {
@@ -3669,11 +3783,16 @@ export function getNextGuideAction(state: GameState): {
       urgent: true,
     };
   }
-  if (runway.months !== null && runway.months < 2.5 && state.month >= state.pitchAvailableMonth) {
+  const activeFreshness = getBusinessFreshness(active);
+  if (
+    active.products.length > 0 &&
+    activeFreshness < 55 &&
+    !isBusinessDelegatedActive(active) &&
+    active.activeProjects.length === 0
+  ) {
     return {
-      text: '現金ピンチ！ピッチで調達しよう',
-      targetDock: 'finance',
-      urgent: true,
+      text: `${active.name}の鮮度が${activeFreshness}%に低下！リニューアルか新作投入を`,
+      targetDock: 'plan',
     };
   }
   if (canLaunchNewBusiness(state)) {
