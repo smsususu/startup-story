@@ -28,6 +28,10 @@ jobs:
         run: npm install --legacy-peer-deps
       - name: Build
         run: npm run build -- --base=/startup-story/
+        env:
+          # Optional: set the repository variable GA_MEASUREMENT_ID (e.g. G-XXXXXXX)
+          # to enable Google Analytics. Empty = analytics disabled.
+          VITE_GA_ID: ${{ vars.GA_MEASUREMENT_ID }}
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

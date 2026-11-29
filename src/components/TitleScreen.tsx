@@ -119,7 +119,9 @@ export function TitleScreen({
 
         {carryOver && carryOver.playthroughCount >= 1 && (
           <div className="mt-2.5 text-[12px] text-amber-300 font-bold">
-            引き継ぎ特典あり（初期資金+{carryOver.bonusCash}万 / 知名度+{carryOver.bonusFame}）
+            {carryOver.bonusCash > 0 || carryOver.bonusFame > 0
+              ? `引き継ぎ特典あり（初期資金+${carryOver.bonusCash}万 / 知名度+${carryOver.bonusFame}）`
+              : '引き継ぎあり（図鑑・実績・創業者の経験）'}
           </div>
         )}
       </div>

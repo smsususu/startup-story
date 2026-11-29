@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   advanceSimulation,
+  buildCarryOverAfterGameOver,
   applyOfflineTimeCompensation,
   appointDirector,
   beginDevelopmentPhase,
@@ -2524,4 +2525,60 @@ test('Batch3 Verification 3: 18-month 4-business accounting stays strictly consi
     kurojiResult.recentLog[0].includes('黒字倒産'),
     `Log must explicitly report 黒字倒産 (got "${kurojiResult.recentLog[0]}")`,
   );
+});
+
+test('Dev event that fires on the finishing tick is shown before release and still affects the project', () => {
+  let state = createInitialGameState('saas', 'イベント社', 'ミナト', null, true);
+  state = startProject(state, {
+    slotIndex: 0,
+    name: '一気にリリース',
+    axisAId: 'task',
+    axisBId: 'smb',
+    assignedIds: { maker: 'founder' },
+  });
+  // Put the project just before the event window, then take one huge tick (x4 speed)
+  // that would carry it straight past 100%.
+  state = syncActiveBusinessMirrors({
+    ...state,
+    speed: 4,
+    businesses: state.businesses.map((b) => ({
+      ...b,
+      activeProjects: b.activeProjects.map((p) => ({ ...p, progress: 90 })),
+    })),
+  });
+  const next = advanceSimulation(state, 5, () => 0.1);
+  assert.equal(next.activeModal, 'event');
+  assert.ok(next.pendingEvent, 'dev event should be pending');
+  assert.equal(next.activeProjects.length, 1, 'project should be held until the event resolves');
+  assert.ok(next.activeProjects[0].progress < 100);
+  assert.equal(next.products.length, 0);
+});
+
+test('Game over keeps encyclopedia & achievements but grants no new cash/fame bonus', () => {
+  const state = createInitialGameState('saas', '倒産社', 'ミナト', null, true);
+  const failed = syncActiveBusinessMirrors({
+    ...state,
+    achievements: ['first_release'],
+    businesses: state.businesses.map((b) => ({
+      ...b,
+      discoveredCombos: {
+        ...b.discoveredCombos,
+        'task+smb': { axisAId: 'task', axisBId: 'smb', bestScore: 70, count: 1 } as never,
+      },
+    })),
+  });
+  const carry = buildCarryOverAfterGameOver(failed, null);
+  assert.equal(carry.bonusCash, 0);
+  assert.equal(carry.bonusFame, 0);
+  assert.deepEqual(carry.clearedTypes, []);
+  assert.ok(carry.unlockedAchievements.includes('first_release'));
+  assert.ok(carry.discoveredCombosByType.saas?.['task+smb']);
+  assert.ok(carry.playthroughCount >= 1);
+
+  // Existing clear bonuses are preserved, not increased.
+  const prior = { playthroughCount: 2, bonusCash: 150, bonusFame: 35, unlockedAchievements: [], discoveredCombosByType: {}, clearedTypes: ['food' as const] };
+  const carry2 = buildCarryOverAfterGameOver(failed, prior);
+  assert.equal(carry2.bonusCash, 150);
+  assert.equal(carry2.bonusFame, 35);
+  assert.deepEqual(carry2.clearedTypes, ['food']);
 });

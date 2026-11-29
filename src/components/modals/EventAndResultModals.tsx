@@ -12,6 +12,8 @@ import {
 import { ECONOMY_CYCLE_META, getEquityControlStatus } from '../../game/realism';
 import { EventChoice, GameState } from '../../game/types';
 import { ModalFrame } from './ModalFrame';
+import { trackEvent } from '../../analytics';
+import { buildClearShareText, buildGameOverShareText, openXShare } from '../../share';
 import { MarketShareBar, QuarterlyChartSvg } from './MenuModal';
 
 interface EventModalProps {
@@ -1139,6 +1141,7 @@ export function ExitOfferModal({
             </div>
           </div>
           <div className="w-full flex flex-col gap-2 pt-2">
+            <ShareToXButton text={buildClearShareText(state, val)} kind="clear" />
             <button
               type="button"
               onClick={onContinueEndless}
@@ -1251,6 +1254,10 @@ export function GameOverModal({
             </div>
           </div>
         </div>
+        <div className="p-2.5 bg-amber-50 border border-amber-400 rounded-lg text-[12px] font-bold text-amber-950">
+          📖 発見した組み合わせ図鑑・実績・創業者の経験は、次の起業に引き継がれます。
+        </div>
+        <ShareToXButton text={buildGameOverShareText(state, isKurojiTosan)} kind="gameover" />
       </div>
     </ModalFrame>
   );
@@ -1304,5 +1311,21 @@ export function TutorialOverlay({
         </div>
       </div>
     </div>
+  );
+}
+
+function ShareToXButton({ text, kind }: { text: string; kind: 'clear' | 'gameover' }) {
+  return (
+    <button
+      type="button"
+      data-testid={`share-x-${kind}`}
+      onClick={() => {
+        trackEvent('share', { method: 'x', content_type: kind });
+        openXShare(text);
+      }}
+      className="pixel-btn w-full min-h-[46px] bg-[#0f131a] text-white rounded-lg text-[15px] font-extrabold"
+    >
+      𝕏 で結果をシェアする
+    </button>
   );
 }

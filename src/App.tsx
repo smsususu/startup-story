@@ -42,6 +42,7 @@ import {
   applyOfflineTimeCompensation,
   appointDirector,
   beginDevelopmentPhase,
+  buildCarryOverAfterGameOver,
   buildCarryOverFromState,
   closeCurrentModal,
   createInitialGameState,
@@ -70,6 +71,7 @@ import {
   useDevIntervention,
 } from './game/engine';
 import { sound } from './game/sound';
+import { trackEvent } from './analytics';
 import {
   ActiveModal,
   CompanyTypeId,
@@ -153,7 +155,8 @@ export default function App() {
   const initialBoot = useRef<{ screen: ScreenMode; game: GameState | null } | null>(null);
   if (!initialBoot.current) {
     const params = new URLSearchParams(window.location.search);
-    const autostart = params.get('autostart') === '1';
+    // Dev-only shortcut: never active in production builds.
+    const autostart = import.meta.env.DEV && params.get('autostart') === '1';
     const saved = loadSavedGame();
     let inSession = false;
     try {
@@ -231,7 +234,10 @@ export default function App() {
           if (next.activeModal === 'release') sound.release();
           else if (next.activeModal === 'event') sound.alert();
           else if (next.activeModal === 'settlement') sound.coin();
-          else if (next.activeModal === 'gameover') sound.gameover();
+          else if (next.activeModal === 'gameover') {
+            sound.gameover();
+            trackEvent('game_over', { month: next.month, company_type: next.companyType });
+          }
           saveGameToStorage(next);
         }
         return next;
@@ -314,6 +320,10 @@ export default function App() {
     sound.fanfare();
     const skipTut = isTutorialDoneBefore();
     const fresh = createInitialGameState(companyType, companyName, founderName, carryOver, skipTut);
+    trackEvent('game_start', {
+      company_type: companyType,
+      playthrough: fresh.playthroughCount,
+    });
     setGame(fresh);
     saveGameToStorage(fresh);
     setScreen('playing');
@@ -506,12 +516,20 @@ export default function App() {
 
   const handleChooseExit = (exitType: 'ipo' | 'ma') => {
     sound.fanfare();
-    commitState((prev) => {
-      const next = executeExit(prev, exitType);
-      const nextCarry = buildCarryOverFromState(next, carryOver);
-      setCarryOver(nextCarry);
-      saveCarryOver(nextCarry);
-      return next;
+    const current = gameRef.current;
+    if (!current) return;
+    // Compute once outside the state updater so side effects (storage writes)
+    // never run twice.
+    const next = executeExit(current, exitType);
+    const nextCarry = buildCarryOverFromState(next, carryOver);
+    setCarryOver(nextCarry);
+    saveCarryOver(nextCarry);
+    setGame(next);
+    saveGameToStorage(next);
+    trackEvent('game_clear', {
+      exit_type: exitType,
+      month: next.month,
+      company_type: next.companyType,
     });
   };
 
@@ -559,6 +577,12 @@ export default function App() {
 
   const handleRestartAfterGameOver = () => {
     sound.click();
+    // Keep the encyclopedia & achievements from the failed run.
+    if (game) {
+      const nextCarry = buildCarryOverAfterGameOver(game, carryOver);
+      setCarryOver(nextCarry);
+      saveCarryOver(nextCarry);
+    }
     try {
       localStorage.removeItem(SAVE_STORAGE_KEY);
     } catch {

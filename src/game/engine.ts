@@ -2894,16 +2894,27 @@ export function advanceSimulation(
         appealScore: proj.appealScore + appealGain,
       };
 
+      // Check the mid-dev event against the progress the project crossed this tick
+      // (not just where it landed), so a large tick can't jump past the event window.
+      let eventFiredHere = false;
       if (
         !updated.midEventTriggered &&
         updated.progress >= 48 &&
-        updated.progress < 96 &&
+        proj.progress < 96 &&
         !triggeredDevEvent
       ) {
         updated.midEventTriggered = true;
         if (rng() < 0.85) {
           triggeredDevEvent = pickRandomEvent(nextState, true, rng);
+          eventFiredHere = true;
         }
+      }
+
+      // If the event fired on the same tick the project would finish, hold the project
+      // just short of release so the event's quality/progress effects still apply to it.
+      if (eventFiredHere && updated.progress >= 100 && nextState.monthElapsedSec < devDuration) {
+        updatedProjects.push({ ...updated, progress: 99.5 });
+        continue;
       }
 
       if (updated.progress >= 100 || nextState.monthElapsedSec >= devDuration) {
@@ -2925,7 +2936,8 @@ export function advanceSimulation(
   });
 
   const resolvedDevEvent = triggeredDevEvent as GameEvent | null;
-  if (resolvedDevEvent && completedPairs.length === 0) {
+  // Show the dev event first; any releases/settlement this tick queue up behind it.
+  if (resolvedDevEvent) {
     nextState = {
       ...nextState,
       pendingEvent: resolvedDevEvent,
@@ -3693,6 +3705,24 @@ export function buildCarryOverFromState(
     unlockedAchievements: mergedAchievements,
     discoveredCombosByType: mergedCombos,
     clearedTypes,
+  };
+}
+
+/**
+ * Carry-over after bankruptcy: keep what the player *learned* (discovered combos
+ * and achievements) so a failed run still feeds the next one, but grant no new
+ * cash/fame bonus — those stay a reward for clearing.
+ */
+export function buildCarryOverAfterGameOver(
+  state: GameState,
+  existing?: NewGamePlusCarryOver | null,
+): NewGamePlusCarryOver {
+  const merged = buildCarryOverFromState({ ...state, hasCleared: false }, existing);
+  return {
+    ...merged,
+    bonusCash: existing?.bonusCash ?? 0,
+    bonusFame: existing?.bonusFame ?? 0,
+    clearedTypes: existing?.clearedTypes ?? [],
   };
 }
 

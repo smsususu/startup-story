@@ -111,7 +111,10 @@ export function SetupScreen({ carryOver, onBack, onConfirmStart }: SetupScreenPr
                   <div>
                     <div className="font-bold">2周目以降・引き継ぎボーナス適用！</div>
                     <div>
-                      初期資金+{carryOver.bonusCash}万円 / 初期知名度+{carryOver.bonusFame} / 創業者ステータス強化＆図鑑・実績引き継ぎ
+                      {carryOver.bonusCash > 0 || carryOver.bonusFame > 0
+                        ? `初期資金+${carryOver.bonusCash}万円 / 初期知名度+${carryOver.bonusFame} / `
+                        : ''}
+                      創業者ステータス強化＆図鑑・実績引き継ぎ
                     </div>
                   </div>
                 </div>
