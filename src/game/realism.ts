@@ -331,11 +331,13 @@ export function getBankLoanUnderwriting(
     buildOffer('large', 'メガバンク協調融資', '大型運転・拡張融資', largeAmt, 36, -0.004, 12, true),
   ];
 
+  const boomPct = Math.round((ECONOMY_CYCLE_META.boom.loanLimitMult - 1) * 100);
+  const recPct = Math.round((1 - ECONOMY_CYCLE_META.recession.loanLimitMult) * 100);
   const economyNote =
     ecoPhase === 'boom'
-      ? '好況期：銀行の融資姿勢が緩和中（上限+25%・金利優遇）'
+      ? `好況期：銀行の融資姿勢が緩和中（上限+${boomPct}%・金利優遇）`
       : ecoPhase === 'recession'
-        ? '不況期：銀行の審査が厳格化中（上限-35%・金利上昇）'
+        ? `不況期：銀行の審査が厳格化中（上限-${recPct}%・金利上昇）`
         : '通常期：売上・黒字実績・現金・事業数に応じて審査されます';
 
   return {

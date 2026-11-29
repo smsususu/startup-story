@@ -62,8 +62,11 @@ import {
   isMinorEventForDirector,
 } from './directors';
 import {
+  ECONOMY_CYCLE_META,
   FRESHNESS_FLOOR,
+  FRESHNESS_GRACE_MONTHS,
   advanceEconomyCycle,
+  calculateEquityDilution,
   getBusinessFreshness,
   getComboCurrentFreshness,
   getEconomyForecastText,
@@ -1671,6 +1674,402 @@ test('Verification 3: Company-Wide Crisis triggered during processMonthlySettlem
     'Crisis registered into a full queue must retain its selectable response options',
   );
 });
+
+test('Batch2 Verification 1: Director delegation auto-starts development in next month, records Monthly Report actions, and strictly obeys monthlyBudgetCap', () => {
+  // Set up a mature EC business (stress-tests EC stock deposit + hiring + ads + minor incidents competing for budget)
+  const base = createInitialGameState('ec', '部長委任検証社', 'タクミ', null, true);
+  const cand = getAvailableCandidates(base)[0];
+  let state = hireCandidate({ ...base, cash: 5000 }, cand.id);
+  const empId = state.members.find((m) => !m.isFounder)!.id;
+
+  state = syncActiveBusinessMirrors({
+    ...state,
+    month: 18,
+    fame: 60,
+    businesses: [
+      {
+        ...state.businesses[0],
+        customers: 600,
+        lastMonthRevenue: 900,
+        reputation: 4.1,
+      },
+    ],
+  });
+
+  // Verify maturity is satisfied and appoint Director in Month 18 with cap=80, aggressive policy
+  const maturity = getBusinessMaturity(state, state.businesses[0].id);
+  assert.equal(maturity?.eligible, true, 'Mature business must be eligible for Director appointment');
+
+  state = appointDirector(state, state.businesses[0].id, empId, 'aggressive', 80);
+  assert.equal(state.businesses[0].director?.memberId, empId);
+
+  // Advance from Month 18 -> Month 19 via settlement + modal close
+  const settledM18 = processMonthlySettlement(state, () => 0.9);
+  const nextMonthState = closeCurrentModal(settledM18);
+  assert.equal(nextMonthState.month, 19, 'Closing settlement must advance to next month (Month 19)');
+  assert.equal(nextMonthState.phase, 'decision');
+  assert.equal(nextMonthState.businesses[0].activeProjects.length, 0, 'No manual project queued yet');
+
+  // Next month: canStartDevelopmentPhase must be true WITHOUT manual planning
+  assert.equal(
+    canStartDevelopmentPhase(nextMonthState),
+    true,
+    'Delegated business must allow starting dev phase automatically in the next month',
+  );
+
+  // Start dev phase -> director auto-plans project & spends within cap
+  const cashBeforeAuto = nextMonthState.cash;
+  const startedM19 = beginDevelopmentPhase(nextMonthState, () => 0.25);
+  assert.equal(startedM19.phase, 'developing', 'beginDevelopmentPhase must enter developing phase automatically');
+  assert.equal(startedM19.businesses[0].activeProjects.length, 1, 'Director must auto-queue a project');
+  const spentM19 = cashBeforeAuto - startedM19.cash;
+  assert.ok(
+    spentM19 <= 80,
+    `Director immediate cash spend (${spentM19}万) must never exceed monthlyBudgetCap (80万)`,
+  );
+
+  // Complete dev -> settle Month 19 -> Monthly Report must show Director actions
+  const afterSkip = skipDevelopmentPhase(startedM19, () => 0.5);
+  const settledM19 =
+    afterSkip.pendingSettlement ?? processMonthlySettlement(afterSkip, () => 0.9).pendingSettlement;
+  assert.ok(settledM19, 'Month 19 must produce a MonthlyRecord');
+  const reports = settledM19!.directorReports ?? [];
+  assert.equal(reports.length, 1, 'Monthly settlement must contain 1 Director Monthly Report');
+  assert.equal(reports[0].month, 19);
+  assert.ok(reports[0].plannedProjectName, 'Director report must record the auto-planned project name');
+  assert.ok(reports[0].summaryLines.length >= 1, 'Director report must include action summary lines');
+  assert.ok(
+    reports[0].budgetSpent <= reports[0].budgetCap,
+    `Reported budgetSpent (${reports[0].budgetSpent}) must be <= budgetCap (${reports[0].budgetCap})`,
+  );
+
+  // Strict budget cap stress check across caps [0, 30, 80, 150] under aggressive EC policy
+  for (const cap of [0, 30, 80, 150]) {
+    const testState = updateDirectorSettings(nextMonthState, nextMonthState.businesses[0].id, {
+      policy: 'aggressive',
+      budgetCap: cap,
+    });
+    const cashBefore = testState.cash;
+    // rng = 0.1 triggers minor incident attempt as well
+    const ran = beginDevelopmentPhase(testState, () => 0.1);
+    const actualCashSpent = cashBefore - ran.cash;
+    const rep = ran.businesses[0].lastDirectorReport!;
+    assert.ok(rep, `Director report must be produced for cap=${cap}`);
+    assert.ok(
+      actualCashSpent <= cap,
+      `Actual cash spend (${actualCashSpent}万) exceeded budgetCap (${cap}万)`,
+    );
+    assert.ok(
+      rep.budgetSpent <= cap,
+      `Reported budgetSpent (${rep.budgetSpent}万) exceeded budgetCap (${cap}万)`,
+    );
+    assert.equal(actualCashSpent, rep.budgetSpent, 'Actual cash spend must match report.budgetSpent');
+  }
+});
+
+test('Batch2 Verification 2: VC pitch dilutes founderEquityPct by exact raise formula across tiers & rounds while Bank Loan causes 0% dilution', () => {
+  let state = createInitialGameState('saas', '資本希薄化検証社', 'ユカ', null, true);
+  state = syncActiveBusinessMirrors({
+    ...state,
+    month: 12,
+    pitchAvailableMonth: 12,
+    cash: 1500,
+    businesses: [
+      {
+        ...state.businesses[0],
+        customers: 400,
+        lastMonthRevenue: 600,
+        lastMonthProfit: 200,
+      },
+    ],
+  });
+
+  const val = calculateValuation(state);
+  const opts = getPitchOptions(state);
+  const small = opts.find((o) => o.id === 'small')!;
+  const medium = opts.find((o) => o.id === 'medium')!;
+  const large = opts.find((o) => o.id === 'large')!;
+
+  // Verify exact dilution formula for each tier
+  for (const opt of [small, medium, large]) {
+    const expected = calculateEquityDilution(100, opt.amount, val);
+    assert.equal(opt.dilutionPct, expected.dilutionPct, `${opt.id} dilutionPct must match formula`);
+    assert.equal(opt.equityAfterPct, expected.nextEquityPct, `${opt.id} equityAfterPct must match formula`);
+  }
+  // Larger raise -> strictly greater dilution -> lower remaining founderEquityPct
+  assert.ok(
+    large.equityAfterPct < medium.equityAfterPct &&
+      medium.equityAfterPct < small.equityAfterPct &&
+      small.equityAfterPct < 100,
+    'Larger VC raise must reduce founderEquityPct more than smaller raises',
+  );
+
+  // Execute Round 1 VC pitch (medium)
+  const afterVc1 = executePitch(state, 'medium');
+  assert.equal(afterVc1.founderEquityPct, medium.equityAfterPct);
+  assert.equal(afterVc1.cash, state.cash + medium.amount);
+
+  // Execute Bank Loan AFTER VC pitch -> cash & debt increase, founderEquityPct stays strictly unchanged
+  const uw = getCompanyBankUnderwriting(afterVc1);
+  const eligibleLoan = uw.offers.find((o) => o.eligible)!;
+  assert.ok(eligibleLoan, 'An eligible bank loan offer must exist');
+  const requestedLoan = requestBankLoanApproval(afterVc1, eligibleLoan.id);
+  const loanApproval = requestedLoan.approvalQueue.find((item) => item.kind === 'bank_loan')!;
+  assert.ok(loanApproval, 'Bank loan must enter approval queue');
+
+  const afterBankLoan = resolveApprovalItem(
+    requestedLoan,
+    loanApproval.id,
+    `approve_loan_${eligibleLoan.tier}`,
+  );
+  assert.equal(
+    afterBankLoan.founderEquityPct,
+    afterVc1.founderEquityPct,
+    'Bank loan approval must NOT dilute founderEquityPct',
+  );
+  assert.equal(afterBankLoan.cash, afterVc1.cash + eligibleLoan.amount);
+  assert.equal(getTotalDebt(afterBankLoan), eligibleLoan.amount);
+
+  // Also confirm Bank Loan from clean 100% keeps equity at 100%
+  const cleanUw = getCompanyBankUnderwriting(state);
+  const cleanOffer = cleanUw.offers.find((o) => o.eligible)!;
+  const cleanReq = requestBankLoanApproval(state, cleanOffer.id);
+  const cleanApproval = cleanReq.approvalQueue.find((i) => i.kind === 'bank_loan')!;
+  const cleanApproved = resolveApprovalItem(cleanReq, cleanApproval.id, `approve_loan_${cleanOffer.tier}`);
+  assert.equal(cleanApproved.founderEquityPct, 100, 'Bank loan from 100% must remain 100%');
+
+  // Execute Round 2 VC pitch -> compounds dilution on top of Round 1 equity
+  const readyRound2 = { ...afterBankLoan, month: 20, pitchAvailableMonth: 20 };
+  const val2 = calculateValuation(readyRound2);
+  const opt2 = getPitchOptions(readyRound2).find((o) => o.id === 'large')!;
+  const expected2 = calculateEquityDilution(readyRound2.founderEquityPct, opt2.amount, val2);
+  const afterVc2 = executePitch(readyRound2, 'large');
+  assert.equal(afterVc2.founderEquityPct, expected2.nextEquityPct);
+  assert.ok(afterVc2.founderEquityPct < afterVc1.founderEquityPct);
+});
+
+test('Batch2 Verification 3: Product freshness holds 100% during 4-month grace period, decays at -3/-4 per month down to 35% floor, and recovers to 100% upon renewal', () => {
+  assert.equal(FRESHNESS_GRACE_MONTHS, 4, 'Current design keeps 4-month freshness grace period');
+
+  let state = createInitialGameState('saas', '鮮度精度検証社', 'ミナト', null, true);
+  const founderId = state.members[0].id;
+  state = startProject(state, {
+    slotIndex: 0,
+    name: 'コアSaaS v1',
+    axisAId: 'chat',
+    axisBId: 'smb',
+    assignedIds: { maker: founderId },
+    launchDevImmediately: false,
+  });
+  state = completeProjectRelease(state, state.activeProjects[0], () => 0.5).nextState;
+  state = { ...state, activeModal: null, pendingRelease: null };
+  assert.equal(getComboCurrentFreshness(state.businesses[0], 'chat', 'smb'), 100);
+
+  // Months 1..4 (age 0, 1, 2, 3 < FRESHNESS_GRACE_MONTHS=4): must stay strictly 100%
+  for (const m of [1, 2, 3, 4]) {
+    state = processMonthlySettlement({ ...state, month: m, cash: 5000 }, () => 0.9);
+    assert.equal(
+      getComboCurrentFreshness(state.businesses[0], 'chat', 'smb'),
+      100,
+      `Month ${m} (age ${m - 1}) is within 4-month grace period and must stay 100%`,
+    );
+  }
+
+  // Month 5 (age 4 >= 4): first decay of -3% -> 97%
+  state = processMonthlySettlement({ ...state, month: 5, cash: 5000 }, () => 0.9);
+  assert.equal(getComboCurrentFreshness(state.businesses[0], 'chat', 'smb'), 97, 'Month 5 (age 4) decays by -3 to 97%');
+
+  // Month 6 (age 5): second decay of -3% -> 94%
+  state = processMonthlySettlement({ ...state, month: 6, cash: 5000 }, () => 0.9);
+  assert.equal(getComboCurrentFreshness(state.businesses[0], 'chat', 'smb'), 94, 'Month 6 (age 5) decays by -3 to 94%');
+
+  // Months 7..12 (age 6..11 -> 6 more months at -3%/month = -18% -> 76%)
+  for (let m = 7; m <= 12; m++) {
+    state = processMonthlySettlement({ ...state, month: m, cash: 5000 }, () => 0.9);
+  }
+  assert.equal(getComboCurrentFreshness(state.businesses[0], 'chat', 'smb'), 76, 'Month 12 (age 11) must reach 76%');
+
+  // Month 13 (age 12 >= 12): accelerated decay tier of -4%/month -> 72%
+  state = processMonthlySettlement({ ...state, month: 13, cash: 5000 }, () => 0.9);
+  assert.equal(getComboCurrentFreshness(state.businesses[0], 'chat', 'smb'), 72, 'Month 13 (age 12) decays by -4 to 72%');
+
+  // Continue aging well past floor -> must clamp cleanly at FRESHNESS_FLOOR (35%)
+  for (let m = 14; m <= 30; m++) {
+    state = processMonthlySettlement({ ...state, month: m, cash: 5000 }, () => 0.9);
+  }
+  assert.equal(
+    getComboCurrentFreshness(state.businesses[0], 'chat', 'smb'),
+    FRESHNESS_FLOOR,
+    'Aged product must clamp at FRESHNESS_FLOOR (35%)',
+  );
+  assert.equal(getBusinessFreshness(state.businesses[0]), FRESHNESS_FLOOR);
+
+  // Renewal completion restores freshness to 100% and resets grace period
+  let renewState = syncActiveBusinessMirrors({
+    ...state,
+    month: 31,
+    phase: 'decision',
+    activeModal: null,
+    pendingSettlement: null,
+    pendingRelease: null,
+  });
+  renewState = startProject(renewState, {
+    slotIndex: 0,
+    name: 'コアSaaS v2 リニューアル',
+    axisAId: 'chat',
+    axisBId: 'smb',
+    assignedIds: { maker: founderId },
+    launchDevImmediately: false,
+  });
+  assert.equal(renewState.activeProjects[0].isRenewal, true, 'Same-combo project must auto-flag isRenewal=true');
+  renewState = completeProjectRelease(renewState, renewState.activeProjects[0], () => 0.5).nextState;
+
+  assert.equal(getComboCurrentFreshness(renewState.businesses[0], 'chat', 'smb'), 100, 'Renewal release must restore combo freshness to 100%');
+  assert.equal(getBusinessFreshness(renewState.businesses[0]), 100, 'Renewal release must restore business freshness to 100%');
+
+  // Verify grace period reset: Month 33 (age 2 since renewal at Month 31) stays 100%
+  const afterRenewGrace = processMonthlySettlement({ ...renewState, month: 33, cash: 5000 }, () => 0.9);
+  assert.equal(
+    getComboCurrentFreshness(afterRenewGrace.businesses[0], 'chat', 'smb'),
+    100,
+    'Renewed product must stay 100% during its fresh 4-month grace period',
+  );
+});
+
+test('Batch2 Verification 4: Economy cycle transitions across normal/boom/recession and recession penalizes new customers and bank loan limits & rates', () => {
+  // 1. Verify full wave transition: normal -> boom -> normal -> recession -> normal
+  let cycle = { phase: 'normal' as const, monthsRemaining: 1, nextPhase: 'boom' as const };
+  const step1 = advanceEconomyCycle(cycle, () => 0.5);
+  assert.equal(step1.changed, true);
+  assert.equal(step1.nextCycle.phase, 'boom');
+  assert.equal(step1.nextCycle.nextPhase, 'normal');
+
+  // Count down boom to 1 month left -> enters normal with nextPhase = recession (rng < 0.78)
+  const step2 = advanceEconomyCycle({ ...step1.nextCycle, monthsRemaining: 1 }, () => 0.3);
+  assert.equal(step2.changed, true);
+  assert.equal(step2.nextCycle.phase, 'normal');
+  assert.equal(step2.nextCycle.nextPhase, 'recession');
+
+  // Verify forecast window appears at monthsRemaining === 4
+  const stepForecast = advanceEconomyCycle({ ...step2.nextCycle, monthsRemaining: 5 }, () => 0.3);
+  assert.equal(stepForecast.enteredForecastWindow, true);
+  assert.ok(getEconomyForecastText(stepForecast.nextCycle)?.includes('不況'));
+
+  // Enter recession -> nextPhase must return to normal
+  const step3 = advanceEconomyCycle({ ...step2.nextCycle, monthsRemaining: 1 }, () => 0.3);
+  assert.equal(step3.changed, true);
+  assert.equal(step3.nextCycle.phase, 'recession');
+  assert.equal(step3.nextCycle.nextPhase, 'normal');
+
+  // Leave recession -> back to normal with nextPhase = boom (rng < 0.8)
+  const step4 = advanceEconomyCycle({ ...step3.nextCycle, monthsRemaining: 1 }, () => 0.3);
+  assert.equal(step4.changed, true);
+  assert.equal(step4.nextCycle.phase, 'normal');
+  assert.equal(step4.nextCycle.nextPhase, 'boom');
+
+  // Verify processMonthlySettlement drives economy transition automatically
+  const baseForCycle = createInitialGameState('saas', '景気遷移検証社', 'ハヤト', null, true);
+  const settledTransition = processMonthlySettlement(
+    {
+      ...baseForCycle,
+      cash: 5000,
+      economyCycle: { phase: 'normal', monthsRemaining: 1, nextPhase: 'recession' },
+    },
+    () => 0.5,
+  );
+  assert.equal(
+    settledTransition.economyCycle.phase,
+    'recession',
+    'processMonthlySettlement must advance economyCycle into recession when monthsRemaining reaches 0',
+  );
+
+  // 2. Compare new customer acquisition under recession vs normal vs boom (identical project & fixed RNG)
+  const makeReadyProjectState = (phase: 'boom' | 'normal' | 'recession') => {
+    let s = createInitialGameState('saas', '景気顧客比較社', 'アオイ', null, true);
+    s = syncActiveBusinessMirrors({
+      ...s,
+      month: 24,
+      cash: 3000,
+      fame: 50,
+      economyCycle: { phase, monthsRemaining: 12, nextPhase: phase === 'normal' ? 'boom' : 'normal' },
+      businesses: [
+        {
+          ...s.businesses[0],
+          customers: 400,
+          lastMonthRevenue: 800,
+          lastMonthProfit: 300,
+          reputation: 4.0,
+        },
+      ],
+    });
+    const founderId = s.members[0].id;
+    s = startProject(s, {
+      slotIndex: 0,
+      name: '景気比較プロダクト',
+      axisAId: 'chat',
+      axisBId: 'smb',
+      assignedIds: { maker: founderId },
+      launchDevImmediately: false,
+    });
+    return s;
+  };
+
+  const relRecession = completeProjectRelease(
+    makeReadyProjectState('recession'),
+    makeReadyProjectState('recession').activeProjects[0],
+    () => 0.5,
+  ).released;
+  const relNormal = completeProjectRelease(
+    makeReadyProjectState('normal'),
+    makeReadyProjectState('normal').activeProjects[0],
+    () => 0.5,
+  ).released;
+  const relBoom = completeProjectRelease(
+    makeReadyProjectState('boom'),
+    makeReadyProjectState('boom').activeProjects[0],
+    () => 0.5,
+  ).released;
+
+  assert.ok(
+    relRecession.newCustomers < relNormal.newCustomers &&
+      relNormal.newCustomers < relBoom.newCustomers,
+    `Expected recession (${relRecession.newCustomers}) < normal (${relNormal.newCustomers}) < boom (${relBoom.newCustomers}) new customers`,
+  );
+
+  // 3. Compare bank loan underwriting (limit & interest rate) under recession vs normal vs boom
+  const uwRecession = getCompanyBankUnderwriting(makeReadyProjectState('recession'));
+  const uwNormal = getCompanyBankUnderwriting(makeReadyProjectState('normal'));
+  const uwBoom = getCompanyBankUnderwriting(makeReadyProjectState('boom'));
+
+  assert.ok(
+    uwRecession.maxTotalCredit < uwNormal.maxTotalCredit &&
+      uwNormal.maxTotalCredit < uwBoom.maxTotalCredit,
+    `Expected recession credit (${uwRecession.maxTotalCredit}) < normal (${uwNormal.maxTotalCredit}) < boom (${uwBoom.maxTotalCredit})`,
+  );
+  assert.ok(
+    uwRecession.availableCredit < uwNormal.availableCredit,
+    'Recession availableCredit must be strictly lower than normal',
+  );
+  assert.ok(
+    uwRecession.baseAnnualRate > uwNormal.baseAnnualRate &&
+      uwNormal.baseAnnualRate > uwBoom.baseAnnualRate,
+    `Expected recession rate (${uwRecession.baseAnnualRate}) > normal (${uwNormal.baseAnnualRate}) > boom (${uwBoom.baseAnnualRate})`,
+  );
+  for (let i = 0; i < uwRecession.offers.length; i++) {
+    assert.ok(
+      uwRecession.offers[i].annualRate > uwNormal.offers[i].annualRate,
+      `Offer ${uwRecession.offers[i].id} recession rate must exceed normal rate`,
+    );
+  }
+
+  // Economy note copy must accurately reflect loanLimitMult (0.7 -> -30%)
+  const expectedRecPct = Math.round((1 - ECONOMY_CYCLE_META.recession.loanLimitMult) * 100);
+  assert.ok(
+    uwRecession.economyNote.includes(`-${expectedRecPct}%`),
+    `Recession economyNote ("${uwRecession.economyNote}") must match actual loanLimitMult (-${expectedRecPct}%)`,
+  );
+});
+
 
 
 

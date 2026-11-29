@@ -7,11 +7,23 @@ import { MenuHubModal } from './modals/MenuHubModal';
 import { MonthlySettlementModal } from './modals/EventAndResultModals';
 import { ManagementModal } from './modals/ManagementModal';
 import { ApprovalQueueModal } from './modals/ApprovalQueueModal';
+import { FinanceModal } from './modals/FinanceModal';
+import { PortfolioView } from './PortfolioView';
 import {
+  appointDirector,
+  beginDevelopmentPhase,
+  closeCurrentModal,
   createInitialGameState,
+  executePitch,
+  getAvailableCandidates,
+  getCompanyBankUnderwriting,
+  getPitchOptions,
+  hireCandidate,
   launchNewBusiness,
   processMonthlySettlement,
+  requestBankLoanApproval,
   resolveApprovalItem,
+  skipDevelopmentPhase,
   syncActiveBusinessMirrors,
 } from '../game/engine';
 import { ApprovalQueueItem, GameState } from '../game/types';
@@ -251,3 +263,172 @@ test('UI Verification 3: Triggered Company-Wide Crisis flows into badges and ren
     );
   }
 });
+
+test('UI Verification 4: MonthlySettlementModal displays Director actions and budget usage in both summary callout and details tab', () => {
+  const base = createInitialGameState('saas', '部長報告UI検証社', 'コウ', null, true);
+  const cand = getAvailableCandidates(base)[0];
+  let state = hireCandidate({ ...base, cash: 4000 }, cand.id);
+  const emp = state.members.find((m) => !m.isFounder)!;
+
+  state = syncActiveBusinessMirrors({
+    ...state,
+    month: 18,
+    businesses: [
+      {
+        ...state.businesses[0],
+        customers: 600,
+        lastMonthRevenue: 900,
+        reputation: 4.1,
+      },
+    ],
+  });
+  state = appointDirector(state, state.businesses[0].id, emp.id, 'balanced', 100);
+
+  // Move to next month -> auto-dev -> complete & settle
+  const nextMonth = closeCurrentModal(processMonthlySettlement(state, () => 0.9));
+  const started = beginDevelopmentPhase(nextMonth, () => 0.25);
+  const afterSkip = skipDevelopmentPhase(started, () => 0.5);
+  const settled = afterSkip.pendingSettlement
+    ? afterSkip
+    : processMonthlySettlement(afterSkip, () => 0.9);
+  const report = settled.pendingSettlement?.directorReports?.[0];
+  assert.ok(report, 'Settled state must contain a Director Monthly Report');
+
+  // 1. Summary tab shows Director Report callout & budget ratio
+  const summaryHtml = renderToStaticMarkup(
+    React.createElement(MonthlySettlementModal, {
+      state: settled,
+      onClose: noop,
+    }),
+  );
+  assert.ok(
+    summaryHtml.includes('data-testid="settlement-jump-director-reports"'),
+    'Summary tab must render the Director Monthly Report callout banner',
+  );
+  assert.ok(
+    summaryHtml.includes(`予算${report!.budgetSpent}/${report!.budgetCap}万`),
+    'Summary callout must display exact director budget usage',
+  );
+
+  // 2. Details tab shows full Director Monthly Report with director name, planned project, and budget usage
+  const detailsHtml = renderToStaticMarkup(
+    React.createElement(MonthlySettlementModal, {
+      state: settled,
+      onClose: noop,
+      initialTab: 'details',
+    }),
+  );
+  assert.ok(
+    detailsHtml.includes('data-testid="director-monthly-report"'),
+    'Details tab must render the director-monthly-report card',
+  );
+  assert.ok(
+    detailsHtml.includes(report!.directorName),
+    'Director report UI must display the appointed director name',
+  );
+  assert.ok(
+    detailsHtml.includes(report!.plannedProjectName!),
+    'Director report UI must display the auto-planned project name',
+  );
+  assert.ok(
+    detailsHtml.includes(`予算 ${report!.budgetSpent}/${report!.budgetCap}万`),
+    'Director report UI must display budgetSpent/budgetCap',
+  );
+});
+
+test('UI Verification 5: VC pitch equity dilution and Bank Loan non-dilution reflect accurately in FinanceModal and Company Summary (ManagementModal & PortfolioView)', () => {
+  let state = createInitialGameState('saas', '持株UI検証社', 'サキ', null, true);
+  state = syncActiveBusinessMirrors({
+    ...state,
+    month: 12,
+    pitchAvailableMonth: 12,
+    cash: 1500,
+    businesses: [
+      {
+        ...state.businesses[0],
+        customers: 400,
+        lastMonthRevenue: 600,
+        lastMonthProfit: 200,
+      },
+    ],
+  });
+
+  const renderEquityScreens = (s: GameState) => ({
+    financeHtml: renderToStaticMarkup(
+      React.createElement(FinanceModal, {
+        state: s,
+        onClose: noop,
+        onSelectAdPlan: noop,
+        onExecutePitch: noop,
+        onRequestBankLoan: noop,
+        onOpenApproval: noop,
+      }),
+    ),
+    managementHtml: renderToStaticMarkup(
+      React.createElement(ManagementModal, {
+        state: s,
+        onClose: noop,
+      }),
+    ),
+    portfolioHtml: renderToStaticMarkup(
+      React.createElement(PortfolioView, {
+        state: s,
+        onClose: noop,
+        onSelectBusiness: noop,
+        onLaunchBusiness: noop,
+        onOpenApproval: noop,
+      }),
+    ),
+  });
+
+  // 1. Before financing: 100.0% across all 3 views
+  const initialScreens = renderEquityScreens(state);
+  assert.ok(initialScreens.financeHtml.includes('100.0%'), 'FinanceModal must show 100.0% initially');
+  assert.ok(initialScreens.managementHtml.includes('100.0%'), 'ManagementModal summary must show 100.0% initially');
+  assert.ok(initialScreens.portfolioHtml.includes('100.0%'), 'PortfolioView summary must show 100.0% initially');
+
+  // 2. After VC pitch: all 3 views reflect exact diluted founderEquityPct
+  const largeOpt = getPitchOptions(state).find((o) => o.id === 'large')!;
+  const afterVc = executePitch(state, 'large');
+  const expectedVcText = `${afterVc.founderEquityPct.toFixed(1)}%`;
+  assert.equal(afterVc.founderEquityPct, largeOpt.equityAfterPct);
+  assert.notEqual(expectedVcText, '100.0%');
+
+  const vcScreens = renderEquityScreens(afterVc);
+  assert.match(
+    vcScreens.financeHtml,
+    new RegExp(`data-testid="founder-equity-value"[^>]*>${expectedVcText.replace('.', '\\.')}</div>`),
+    `FinanceModal must display diluted equity ${expectedVcText}`,
+  );
+  assert.ok(
+    vcScreens.managementHtml.includes(expectedVcText),
+    `ManagementModal company summary must display diluted equity ${expectedVcText}`,
+  );
+  assert.ok(
+    vcScreens.portfolioHtml.includes(expectedVcText),
+    `PortfolioView company summary must display diluted equity ${expectedVcText}`,
+  );
+
+  // 3. After Bank Loan approval: all 3 views still display the exact same equity (zero dilution)
+  const offer = getCompanyBankUnderwriting(afterVc).offers.find((o) => o.eligible)!;
+  const reqLoan = requestBankLoanApproval(afterVc, offer.id);
+  const loanItem = reqLoan.approvalQueue.find((i) => i.kind === 'bank_loan')!;
+  const afterLoan = resolveApprovalItem(reqLoan, loanItem.id, `approve_loan_${offer.tier}`);
+  assert.equal(afterLoan.founderEquityPct, afterVc.founderEquityPct);
+
+  const loanScreens = renderEquityScreens(afterLoan);
+  assert.match(
+    loanScreens.financeHtml,
+    new RegExp(`data-testid="founder-equity-value"[^>]*>${expectedVcText.replace('.', '\\.')}</div>`),
+    `FinanceModal must keep equity at ${expectedVcText} after Bank Loan`,
+  );
+  assert.ok(
+    loanScreens.managementHtml.includes(expectedVcText),
+    `ManagementModal summary must keep equity at ${expectedVcText} after Bank Loan`,
+  );
+  assert.ok(
+    loanScreens.portfolioHtml.includes(expectedVcText),
+    `PortfolioView summary must keep equity at ${expectedVcText} after Bank Loan`,
+  );
+});
+

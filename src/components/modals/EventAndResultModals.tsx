@@ -227,12 +227,14 @@ export function ReleaseResultModal({
 export function MonthlySettlementModal({
   state,
   onClose,
+  initialTab = 'summary',
 }: {
   state: GameState;
   onClose: () => void;
+  initialTab?: 'summary' | 'details';
 }) {
   const rec = state.pendingSettlement;
-  const [tab, setTab] = useState<'summary' | 'details'>('summary');
+  const [tab, setTab] = useState<'summary' | 'details'>(initialTab);
   const [expandedBizMap, setExpandedBizMap] = useState<Record<string, boolean>>({});
   if (!rec) return null;
 
