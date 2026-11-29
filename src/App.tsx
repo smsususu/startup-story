@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BottomDock } from './components/BottomDock';
+import { BottomHudBar } from './components/BottomHudBar';
 import { GuideBar } from './components/GuideBar';
 import { OfficeCanvas } from './components/OfficeCanvas';
 import { PortfolioView } from './components/PortfolioView';
@@ -27,7 +27,10 @@ import {
 } from './components/modals/EventAndResultModals';
 import { ApprovalQueueModal } from './components/modals/ApprovalQueueModal';
 import { FinanceModal } from './components/modals/FinanceModal';
-import { MenuModal } from './components/modals/MenuModal';
+import { HelpModal, SettingsModal } from './components/modals/HelpAndSettingsModals';
+import { ManagementModal } from './components/modals/ManagementModal';
+import { MenuHubModal } from './components/modals/MenuHubModal';
+import { EncyclopediaModal } from './components/modals/MenuModal';
 import { PlanningModal } from './components/modals/PlanningModal';
 import { RecruitModal } from './components/modals/RecruitModal';
 import { TeamModal } from './components/modals/TeamModal';
@@ -59,7 +62,6 @@ import {
   selectBusiness,
   sellBusinessUnit,
   setActiveBusinessAdPlan,
-  setActiveView,
   setGameSpeed,
   skipDevelopmentPhase,
   startProject,
@@ -319,12 +321,12 @@ export default function App() {
 
   const handleOpenModal = (modal: ActiveModal) => {
     sound.click();
-    commitState((prev) => ({ ...prev, activeModal: modal }));
+    commitState((prev) => ({ ...prev, activeView: 'office', activeModal: modal }));
   };
 
   const handleCloseModal = () => {
     sound.click();
-    commitState((prev) => closeCurrentModal(prev));
+    commitState((prev) => ({ ...closeCurrentModal(prev), activeView: 'office' }));
   };
 
   const handleChangeSpeed = (speed: GameSpeed) => {
@@ -462,17 +464,23 @@ export default function App() {
 
   const handleOpenPortfolio = () => {
     sound.click();
-    commitState((prev) => setActiveView(prev, 'portfolio'));
+    commitState((prev) => ({ ...prev, activeView: 'office', activeModal: 'portfolio' }));
   };
 
   const handleSelectBusiness = (businessId: string) => {
     sound.click();
-    commitState((prev) => selectBusiness(prev, businessId));
+    commitState((prev) => ({
+      ...selectBusiness(prev, businessId),
+      activeModal: null,
+    }));
   };
 
   const handleLaunchBusiness = (type: CompanyTypeId) => {
     sound.fanfare();
-    commitState((prev) => launchNewBusiness(prev, type));
+    commitState((prev) => ({
+      ...launchNewBusiness(prev, type),
+      activeModal: null,
+    }));
   };
 
   const handleDismissMigrationNotice = () => {
@@ -614,29 +622,21 @@ export default function App() {
               onOpenPortfolio={handleOpenPortfolio}
             />
 
-            {game.activeView === 'portfolio' ? (
-              <PortfolioView
-                state={game}
-                onSelectBusiness={handleSelectBusiness}
-                onLaunchBusiness={handleLaunchBusiness}
-                onOpenApproval={() => handleOpenModal('approval')}
-              />
-            ) : (
-              <OfficeCanvas
-                state={game}
-                onCheer={() => sound.click()}
-                onIntervention={handleUseIntervention}
-                onSkipDev={handleSkipDev}
-                onBeginDev={handleBeginDev}
-                onOpenPortfolio={handleOpenPortfolio}
-                onOpenApproval={() => handleOpenModal('approval')}
-                onTogglePauseDelegation={handleTogglePauseDelegation}
-                onSelectBusiness={handleSelectBusiness}
-                onDismissMigrationNotice={handleDismissMigrationNotice}
-              />
-            )}
+            <OfficeCanvas
+              state={game}
+              onCheer={() => sound.click()}
+              onIntervention={handleUseIntervention}
+              onSkipDev={handleSkipDev}
+              onBeginDev={handleBeginDev}
+              onTogglePauseDelegation={handleTogglePauseDelegation}
+              onDismissMigrationNotice={handleDismissMigrationNotice}
+            />
 
-            <BottomDock state={game} onOpenModal={handleOpenModal} />
+            <BottomHudBar
+              state={game}
+              onOpenMenu={() => handleOpenModal('menu')}
+              onOpenPortfolio={handleOpenPortfolio}
+            />
 
             {/* First-time 3-step tutorial overlay */}
             {game.tutorialStep < 3 && (
@@ -714,9 +714,43 @@ export default function App() {
             )}
 
             {game.activeModal === 'menu' && (
-              <MenuModal
+              <MenuHubModal
                 state={game}
                 onClose={handleCloseModal}
+                onSelectDestination={(dest) => handleOpenModal(dest)}
+              />
+            )}
+
+            {(game.activeModal === 'portfolio' || game.activeView === 'portfolio') && (
+              <PortfolioView
+                state={game}
+                onClose={handleCloseModal}
+                onSelectBusiness={handleSelectBusiness}
+                onLaunchBusiness={handleLaunchBusiness}
+                onOpenApproval={() => handleOpenModal('approval')}
+              />
+            )}
+
+            {game.activeModal === 'management' && (
+              <ManagementModal state={game} onClose={handleCloseModal} />
+            )}
+
+            {game.activeModal === 'encyclopedia' && (
+              <EncyclopediaModal state={game} onClose={handleCloseModal} />
+            )}
+
+            {game.activeModal === 'help' && (
+              <HelpModal onClose={handleCloseModal} />
+            )}
+
+            {game.activeModal === 'settings' && (
+              <SettingsModal
+                state={game}
+                muted={muted}
+                onClose={handleCloseModal}
+                onChangeSpeed={handleChangeSpeed}
+                onToggleFastMode={handleToggleFastMode}
+                onToggleMute={handleToggleMute}
                 onImportState={handleImportState}
                 onReturnToTitle={handleReturnToTitle}
                 onStartNewGamePlus={handleStartNewGamePlus}

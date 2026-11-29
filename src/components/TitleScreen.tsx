@@ -56,7 +56,7 @@ export function TitleScreen({
   }, [hasSave, onContinue, onNewGame]);
 
   return (
-    <div className="relative h-full w-full flex flex-col bg-[#1f242d] text-[#fdfbf7] overflow-hidden">
+    <div className="relative h-full w-full flex flex-col bg-[#2b2118] text-[#fdfbf7] overflow-hidden">
       {/* Top Utility Mute Button */}
       <div className="absolute top-3 right-3 z-20">
         <button
@@ -70,7 +70,7 @@ export function TitleScreen({
       </div>
 
       {/* Upper Section: Custom SVG Pixel Game Emblem & Title Lockup */}
-      <div className="relative z-10 pt-8 pb-4 px-5 flex flex-col items-center text-center bg-gradient-to-b from-[#1a1f28] via-[#222936] to-[#1e1b18] border-b-2 border-[#1e1b18]">
+      <div className="relative z-10 pt-8 pb-4 px-5 flex flex-col items-center text-center bg-gradient-to-b from-[#3a2819] via-[#2b1f15] to-[#1e1b18] border-b-2 border-[#1e1b18]">
         <svg
           viewBox="0 0 320 92"
           className="w-full max-w-[310px] h-auto drop-shadow-[0_4px_0_#0f131a]"
