@@ -16,7 +16,9 @@ import { WeeklyReportModal } from './modals/WeeklyReportModal';
 import { ManagementModal } from './modals/ManagementModal';
 import { ApprovalQueueModal } from './modals/ApprovalQueueModal';
 import { FinanceModal } from './modals/FinanceModal';
+import { HelpModal } from './modals/HelpAndSettingsModals';
 import { PortfolioView } from './PortfolioView';
+import { SetupScreen } from './SetupScreen';
 import {
   advanceWeek,
   appointDirector,
@@ -708,6 +710,50 @@ test('UI Verification 9: Turn-based StatusBar (week display, no speed toggles), 
   assert.ok(reportHtml.includes('data-testid="weekly-progress-section"'));
   assert.ok(reportHtml.includes('data-testid="weekly-report-close-btn"'));
 });
+
+test('UI Verification 10: SetupScreen enforces 1-step Media-first startup without business selector, and SetupScreen / GuideBar / HelpModal display Media synergy guidance', () => {
+  // 1. SetupScreen: no 4-type selector buttons, shows Media starting info + start CTA
+  const setupHtml = renderToStaticMarkup(
+    React.createElement(SetupScreen, {
+      carryOver: null,
+      onBack: noop,
+      onConfirmStart: noop,
+    }),
+  );
+  assert.equal(setupHtml.includes('select-first-biz-saas'), false, 'SetupScreen must NOT show SaaS business selector');
+  assert.equal(setupHtml.includes('select-first-biz-food'), false, 'SetupScreen must NOT show Food business selector');
+  assert.equal(setupHtml.includes('select-first-biz-ec'), false, 'SetupScreen must NOT show EC business selector');
+  assert.ok(setupHtml.includes('data-testid="media-start-info"'), 'SetupScreen must show Media start info card');
+  assert.ok(setupHtml.includes('data-testid="setup-start-media-btn"'), 'SetupScreen must show Media start button');
+  assert.ok(setupHtml.includes('最初の事業はメディア事業です'));
+  assert.ok(setupHtml.includes('送客シナジー'));
+
+  // 2. GuideBar on initial Media startup
+  const mediaState = createInitialGameState('media', 'メディアガイド社', 'ミナト', null, true);
+  const guideHtml = renderToStaticMarkup(
+    React.createElement(GuideBar, {
+      state: mediaState,
+      onOpenModal: noop,
+      onOpenPortfolio: noop,
+    }),
+  );
+  assert.ok(guideHtml.includes('メディア事業'), 'Initial GuideBar must explain Media start');
+
+  // 3. HelpModal includes Media-first synergy card
+  const helpHtml = renderToStaticMarkup(React.createElement(HelpModal, { onClose: noop }));
+  assert.ok(helpHtml.includes('data-testid="help-media-start-card"'), 'HelpModal must show Media start card');
+  assert.ok(helpHtml.includes('メディア事業') && helpHtml.includes('送客シナジー'));
+
+  // 4. Launch-ready check: GameOverModal still renders X share button intact
+  const gameOverHtml = renderToStaticMarkup(
+    React.createElement(GameOverModal, {
+      state: { ...mediaState, activeModal: 'gameover' },
+      onRestart: noop,
+    }),
+  );
+  assert.ok(gameOverHtml.includes('data-testid="share-x-gameover"'), 'GameOverModal must keep X share button intact');
+});
+
 
 
 

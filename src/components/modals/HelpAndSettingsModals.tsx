@@ -18,6 +18,16 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           <strong>基本の流れ：</strong>判断フェーズ中に「メニュー」から企画・採用・資金調達・決裁を進め、準備できたら右下の「次の週へ」（1週間）または「4週」（月送り）でターンを進めます。
         </div>
 
+        <div
+          data-testid="help-media-start-card"
+          className="p-2.5 bg-violet-50 border border-violet-400 rounded-lg text-[12px] text-violet-950 leading-relaxed"
+        >
+          <div className="font-extrabold mb-0.5">最初の事業（メディア事業）と送客シナジー</div>
+          <p>
+            最初の事業は<strong>メディア事業</strong>です。読者・視聴者の基盤を作ることが、5・7・9年目に全業種から新規事業を開放した際の<strong>送客シナジー</strong>の土台になります。
+          </p>
+        </div>
+
         <div className="p-2.5 bg-sky-50 border border-sky-400 rounded-lg text-[12px] text-sky-950 leading-relaxed">
           <div className="font-extrabold mb-0.5">簡易PLと現金（キャッシュ）の違い</div>
           <p>

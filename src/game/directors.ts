@@ -398,6 +398,7 @@ export interface DirectorAutoRunParams {
   availB: { id: string; label: string }[];
   unlockedAdPlans: { id: string; name: string; monthlyCost: number }[];
   rng: RngFn;
+  week?: 1 | 2 | 3 | 4;
 }
 
 export interface DirectorAutoRunResult {
@@ -417,7 +418,8 @@ export interface DirectorAutoRunResult {
 export function executeDirectorAutoManagement(
   params: DirectorAutoRunParams,
 ): DirectorAutoRunResult {
-  const { state, biz, maxMembers, availA, availB, unlockedAdPlans, rng } = params;
+  const { state, biz, maxMembers, availA, availB, unlockedAdPlans, rng, week } = params;
+  const weekPrefix = week ? `[第${week}週] ` : '';
   const cfg = COMPANY_TYPES[biz.type];
   const directorMember = getBusinessDirectorMember(biz);
   const stats = directorMember ? getDirectorStats(directorMember) : null;
@@ -741,6 +743,10 @@ export function executeDirectorAutoManagement(
     summaryLines.push(`鮮度対応：${freshnessAlert}`);
   }
 
+  const taggedSummaryLines = weekPrefix
+    ? summaryLines.map((line) => (line.startsWith('[第') ? line : `${weekPrefix}${line}`))
+    : summaryLines;
+
   const report: DirectorMonthlyReport = {
     month: state.month,
     businessId: biz.id,
@@ -758,7 +764,7 @@ export function executeDirectorAutoManagement(
     minorEventHandled,
     loyaltyWarning,
     freshnessAlert,
-    summaryLines,
+    summaryLines: taggedSummaryLines,
   };
 
   const updatedBiz: BusinessUnit = {
@@ -779,6 +785,262 @@ export function executeDirectorAutoManagement(
     bugRiskDelta: policyMeta.bugRiskDelta + styleMeta.bugMod,
     qualityBonus,
     appealBonus,
+  };
+}
+
+export interface DirectorWeeklyStepParams {
+  state: GameState;
+  biz: BusinessUnit;
+  week: 1 | 2 | 3 | 4;
+  availA: { id: string; label: string }[];
+  availB: { id: string; label: string }[];
+  rng: RngFn;
+}
+
+export interface DirectorWeeklyStepResult {
+  updatedBiz: BusinessUnit;
+  cashSpent: number;
+  weeklyLogLines: string[];
+  bugRiskDelta: number;
+}
+
+function ensureCurrentMonthDirectorReport(biz: BusinessUnit, month: number): DirectorMonthlyReport {
+  if (biz.lastDirectorReport && biz.lastDirectorReport.month === month) {
+    return biz.lastDirectorReport;
+  }
+  const directorMember = getBusinessDirectorMember(biz);
+  const stats = directorMember ? getDirectorStats(directorMember) : null;
+  const loyaltyWarning =
+    directorMember && directorMember.loyalty <= 45
+      ? `要注意：${directorMember.name}部長の忠誠度が${directorMember.loyalty}に低下中！引き抜き・独立のリスクが高まっています。`
+      : null;
+
+  return {
+    month,
+    businessId: biz.id,
+    businessName: biz.name,
+    directorName: directorMember?.name ?? '事業部長',
+    directorStyleLabel: stats?.styleLabel ?? 'バランス派',
+    policy: biz.directorPolicy,
+    budgetCap: biz.monthlyBudgetCap,
+    budgetSpent: 0,
+    plannedProjectName: biz.activeProjects[0]?.name ?? null,
+    planReason: '継続進行中の案件を監督',
+    hiredMemberName: null,
+    adPlanChangedTo: null,
+    budgetShortageNote: null,
+    minorEventHandled: null,
+    loyaltyWarning,
+    freshnessAlert: null,
+    summaryLines: [],
+  };
+}
+
+/**
+ * Appends a weekly director action (e.g. autonomous minor event handling or release completion)
+ * into the current month's DirectorMonthlyReport so nothing is lost at Month-End.
+ */
+export function appendDirectorWeeklyReportLine(
+  biz: BusinessUnit,
+  month: number,
+  week: 1 | 2 | 3 | 4,
+  line: string,
+  options?: { minorEventHandled?: string },
+): BusinessUnit {
+  if (!isBusinessDelegatedActive(biz)) return biz;
+  const base = ensureCurrentMonthDirectorReport(biz, month);
+  const prefixed = line.startsWith('[第') ? line : `[第${week}週] ${line}`;
+  const nextLines = base.summaryLines.includes(prefixed)
+    ? base.summaryLines
+    : [...base.summaryLines, prefixed];
+
+  return {
+    ...biz,
+    lastDirectorReport: {
+      ...base,
+      minorEventHandled: options?.minorEventHandled ?? base.minorEventHandled,
+      summaryLines: nextLines,
+    },
+  };
+}
+
+/**
+ * Executes a delegated director's weekly autonomous action (Weeks 2..4 or follow-up weeks
+ * within the same month) strictly respecting the remaining monthlyBudgetCap, and aggregates
+ * every weekly action into biz.lastDirectorReport for Month-End settlement.
+ */
+export function executeDirectorWeeklyStep(
+  params: DirectorWeeklyStepParams,
+): DirectorWeeklyStepResult {
+  const { state, biz, week, availA, availB, rng } = params;
+  const directorMember = getBusinessDirectorMember(biz);
+  const stats = directorMember ? getDirectorStats(directorMember) : null;
+  const policyMeta = DIRECTOR_POLICY_META[biz.directorPolicy];
+  const styleMeta = stats ? DIRECTOR_STYLE_META[stats.styleId] : DIRECTOR_STYLE_META.balanced;
+
+  const baseReport = ensureCurrentMonthDirectorReport(biz, state.month);
+  const remainingCap = Math.max(0, Math.floor(biz.monthlyBudgetCap) - baseReport.budgetSpent);
+  let remainingBudget = Math.max(0, Math.min(remainingCap, Math.floor(state.cash)));
+  let weeklySpent = 0;
+
+  let nextMembers = [...biz.members];
+  let nextActiveProjects = [...biz.activeProjects];
+  let repDelta = 0;
+  let custDelta = 0;
+  let bugRiskDelta = 0;
+  let plannedProjectName = baseReport.plannedProjectName;
+  let planReason = baseReport.planReason;
+  let minorEventHandled = baseReport.minorEventHandled;
+  let budgetShortageNote = baseReport.budgetShortageNote;
+
+  const newSummaryLines: string[] = [];
+  const weeklyLogLines: string[] = [];
+
+  // 1. If a delegated business finished its previous project mid-month and is now idle, start a follow-up project
+  if (nextActiveProjects.length === 0 && availA.length > 0 && availB.length > 0) {
+    const pickedA = availA.find((a) => a.id === biz.currentTrendAxisA) ?? availA[0];
+    const pickedB = availB[Math.floor(rng() * availB.length)] ?? availB[0];
+    let stockLot: StockLotLevel = policyMeta.stockLot;
+    let ecDeposit = 0;
+    if (biz.type === 'ec') {
+      const lotCost = (lot: StockLotLevel) => (lot === 'low' ? 15 : lot === 'standard' ? 35 : 70);
+      if (lotCost(stockLot) <= remainingBudget) {
+        ecDeposit = lotCost(stockLot);
+      } else if (lotCost('low') <= remainingBudget) {
+        stockLot = 'low';
+        ecDeposit = lotCost('low');
+      } else {
+        stockLot = 'low';
+        ecDeposit = 0;
+      }
+      remainingBudget -= ecDeposit;
+      weeklySpent += ecDeposit;
+    }
+
+    const assignedIds: Partial<Record<MemberRole, string>> = {};
+    for (const role of ['maker', 'presenter', 'seller'] as MemberRole[]) {
+      const best = nextMembers
+        .filter((m) => m.role === role && m.restingMonths === 0)
+        .sort((a, b) => b.skill + b.speed - (a.skill + a.speed))[0];
+      if (best) assignedIds[role] = best.id;
+    }
+    if (Object.keys(assignedIds).length === 0 && nextMembers.length > 0) {
+      assignedIds.maker = nextMembers[0].id;
+    }
+
+    const projName = generateAutoProductName(biz.type, pickedA.id, pickedB.id);
+    const qualityBonus =
+      policyMeta.qualityBonus + styleMeta.qualityMod + Math.round((stats?.specialty ?? 50) / 25);
+    const appealBonus =
+      policyMeta.appealBonus + styleMeta.appealMod + Math.round((stats?.judgment ?? 50) / 25);
+
+    nextActiveProjects = [
+      {
+        slotIndex: 0,
+        id: `proj_auto_${biz.id}_m${state.month}_w${week}_${Math.floor(rng() * 10000)}`,
+        name: projName,
+        axisAId: pickedA.id,
+        axisBId: pickedB.id,
+        assignedIds,
+        progress: 0,
+        qualityScore: Math.max(12, 22 + qualityBonus),
+        appealScore: Math.max(12, 20 + appealBonus),
+        bugCount: 0,
+        stockLot,
+        midEventTriggered: true,
+        startedMonth: state.month,
+        deathMarch: false,
+        isRenewal: getComboCurrentFreshness(biz, pickedA.id, pickedB.id) !== null,
+      },
+    ];
+    plannedProjectName = plannedProjectName ?? projName;
+    planReason = `「${pickedA.label}×${pickedB.label}」を追加起案`;
+    bugRiskDelta += policyMeta.bugRiskDelta + styleMeta.bugMod;
+    const msg = `[第${week}週] 追加企画：「${projName}」を着手（${pickedA.label}×${pickedB.label}）。`;
+    newSummaryLines.push(msg);
+    weeklyLogLines.push(`【部長週次行動】${biz.name}（${baseReport.directorName}部長）：「${projName}」を追加着手`);
+  }
+
+  // 2. Weekly minor operational incident (at most 1 paid minor incident per month, strictly within remaining budget cap)
+  if (!minorEventHandled && rng() < 0.35) {
+    const incident = MINOR_INCIDENTS[Math.floor(rng() * MINOR_INCIDENTS.length)];
+    if (incident.cost <= remainingBudget) {
+      remainingBudget -= incident.cost;
+      weeklySpent += incident.cost;
+      repDelta += incident.reputationDelta;
+      custDelta += incident.customerDelta;
+      nextMembers = nextMembers.map((m) => ({
+        ...m,
+        fatigue: Math.max(0, Math.min(100, m.fatigue + incident.fatigueDelta)),
+        loyalty: m.isFounder ? 100 : Math.max(0, Math.min(100, m.loyalty + incident.loyaltyDelta)),
+      }));
+      minorEventHandled = `${incident.title}：${incident.handledText}`;
+      newSummaryLines.push(`[第${week}週] 現場対応：${incident.handledText}`);
+      weeklyLogLines.push(`【部長週次行動】${biz.name}（${baseReport.directorName}部長）：${incident.handledText}`);
+    } else {
+      minorEventHandled = `${incident.title}：${incident.skippedText}`;
+      budgetShortageNote =
+        budgetShortageNote ??
+        `予算上限（${biz.monthlyBudgetCap}万）の範囲内で対応：${incident.title}の対応費（${incident.cost}万）が予算不足`;
+      newSummaryLines.push(`[第${week}週] 現場対応：${incident.skippedText}`);
+      weeklyLogLines.push(`【部長週次行動】${biz.name}（${baseReport.directorName}部長）：${incident.skippedText}`);
+    }
+  }
+
+  // 3. Weekly team fatigue care or progress supervision (ensures every week is reflected in Monthly Report)
+  const tiredThreshold = styleMeta.fatigueCare >= 6 ? 35 : 55;
+  const hasTiredMember = nextMembers.some((m) => !m.isFounder && m.restingMonths === 0 && m.fatigue >= tiredThreshold);
+  if (hasTiredMember) {
+    const careRelief = Math.max(2, Math.round(Math.max(3, styleMeta.fatigueCare) * 0.6));
+    nextMembers = nextMembers.map((m) =>
+      m.isFounder || m.restingMonths > 0
+        ? m
+        : { ...m, fatigue: Math.max(0, m.fatigue - careRelief) },
+    );
+    const careMsg = `[第${week}週] チームケア：メンバー疲労を-${careRelief}軽減し開発品質を維持。`;
+    newSummaryLines.push(careMsg);
+    if (weeklyLogLines.length === 0) {
+      weeklyLogLines.push(`【部長週次行動】${biz.name}（${baseReport.directorName}部長）：チーム疲労ケアを実施`);
+    }
+  } else if (newSummaryLines.length === 0 && nextActiveProjects.length > 0) {
+    const leadProj = nextActiveProjects[0];
+    const supMsg = `[第${week}週] 進行管理：「${leadProj.name}」の開発進捗を監督（現在${Math.round(leadProj.progress)}%）。`;
+    newSummaryLines.push(supMsg);
+    weeklyLogLines.push(
+      `【部長週次行動】${biz.name}（${baseReport.directorName}部長）：「${leadProj.name}」の進行を監督`,
+    );
+  }
+
+  const nextReport: DirectorMonthlyReport = {
+    ...baseReport,
+    budgetCap: biz.monthlyBudgetCap,
+    budgetSpent: baseReport.budgetSpent + weeklySpent,
+    plannedProjectName,
+    planReason,
+    minorEventHandled,
+    budgetShortageNote,
+    loyaltyWarning:
+      directorMember && directorMember.loyalty <= 45
+        ? `要注意：${directorMember.name}部長の忠誠度が${directorMember.loyalty}に低下中！引き抜き・独立のリスクが高まっています。`
+        : baseReport.loyaltyWarning,
+    summaryLines: [...baseReport.summaryLines, ...newSummaryLines],
+  };
+
+  const updatedBiz: BusinessUnit = {
+    ...biz,
+    members: nextMembers,
+    activeProjects: nextActiveProjects,
+    reputation: Math.max(1.0, Math.min(5.0, Math.round((biz.reputation + repDelta) * 100) / 100)),
+    customers: Math.max(0, biz.customers + custDelta),
+    lastDirectorReport: nextReport,
+    directorWeeklyActionWeek: week,
+  };
+
+  return {
+    updatedBiz,
+    cashSpent: weeklySpent,
+    weeklyLogLines,
+    bugRiskDelta,
   };
 }
 

@@ -63,7 +63,9 @@ import {
 } from './types';
 import {
   BusinessMaturityStatus,
+  appendDirectorWeeklyReportLine,
   executeDirectorAutoManagement,
+  executeDirectorWeeklyStep,
   generateMonthlyApprovalItems,
   getBusinessDirectorMember,
   getBusinessMaturityStatus,
@@ -800,15 +802,18 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     lastCompanyCrisisMonth:
       typeof raw.lastCompanyCrisisMonth === 'number' ? raw.lastCompanyCrisisMonth : -99,
     pendingScandalNote: raw.pendingScandalNote ?? null,
+    lastApprovalGeneratedMonth:
+      typeof raw.lastApprovalGeneratedMonth === 'number' ? raw.lastApprovalGeneratedMonth : -99,
+    monthlyEventIds: Array.isArray(raw.monthlyEventIds) ? raw.monthlyEventIds : [],
   };
 
   return syncActiveBusinessMirrors(migrated);
 }
 
 export function createInitialGameState(
-  firstBusinessType: CompanyTypeId,
-  companyName: string,
-  founderName: string,
+  firstBusinessType: CompanyTypeId = 'media',
+  companyName = '',
+  founderName = 'ミナト',
   carryOver?: NewGamePlusCarryOver | null,
   skipTutorial = false,
 ): GameState {
@@ -959,7 +964,9 @@ export function createInitialGameState(
     totalRevenueAccum: 0,
     consecutiveProfitMonths: 0,
     recentLog: [
-      `${finalCompanyName}を起業！第1事業「${primaryBusiness.name}」から10年目12月末のIPO審査を目指しましょう。`,
+      firstBusinessType === 'media'
+        ? `${finalCompanyName}を起業！最初の事業は「メディア事業」です。読者・視聴者の基盤を作ることが、5年目以降の新規事業（送客シナジー）の土台になります。`
+        : `${finalCompanyName}を起業！第1事業「${primaryBusiness.name}」から10年目12月末のIPO審査を目指しましょう。`,
     ],
     approvalQueue: [],
     lastApprovalOutcome: null,
@@ -969,6 +976,8 @@ export function createInitialGameState(
     ipoControlOutcome: null,
     lastCompanyCrisisMonth: -99,
     pendingScandalNote: null,
+    lastApprovalGeneratedMonth: -99,
+    monthlyEventIds: [],
   };
 
   return applyFameUnlocks(syncActiveBusinessMirrors(state));
@@ -1608,6 +1617,96 @@ export function runDelegatedDirectorsForMonth(
     directorLogs.push(
       `【部長自動経営】${biz.name}（${autoRes.report.directorName}部長）：「${autoRes.report.plannedProjectName}」起案（予算消化 ${autoRes.report.budgetSpent}/${autoRes.report.budgetCap}万）`,
     );
+  }
+
+  return { nextState: workingState, directorLogs, directorBugRiskDelta };
+}
+
+/**
+ * Runs delegated Business Directors on EVERY weekly turn (W1..W4):
+ * - First idle pass in the month performs full planning / hiring / ad adjustment within monthlyBudgetCap
+ * - Subsequent weeks in the same month perform weekly follow-up planning, minor care, or progress supervision
+ * - Every weekly action is aggregated into biz.lastDirectorReport so Month-End Director Reports lose nothing.
+ */
+export function runDelegatedDirectorsForWeek(
+  state: GameState,
+  week: 1 | 2 | 3 | 4,
+  rng: RngFn = Math.random,
+): { nextState: GameState; directorLogs: string[]; directorBugRiskDelta: number } {
+  let workingState = state;
+  let directorBugRiskDelta = 0;
+  const directorLogs: string[] = [];
+
+  for (const biz of workingState.businesses) {
+    if (!isBusinessDelegatedActive(biz)) continue;
+    if (biz.directorWeeklyActionWeek === week && biz.lastDirectorReport?.month === workingState.month) {
+      continue;
+    }
+
+    const availA = getAvailableAxisA(workingState, biz.type);
+    const availB = getAvailableAxisB(workingState, biz.type);
+
+    if (biz.directorAutoRanMonth !== workingState.month && biz.activeProjects.length === 0) {
+      const maxMembers = getMaxMembers(workingState, biz);
+      const unlockedAdPlans = AD_PLANS.filter((p) => isAdPlanUnlocked(workingState, p.id));
+
+      const autoRes = executeDirectorAutoManagement({
+        state: workingState,
+        biz,
+        maxMembers,
+        availA,
+        availB,
+        unlockedAdPlans,
+        rng,
+        week,
+      });
+
+      directorBugRiskDelta += autoRes.bugRiskDelta;
+      const nextRecruited = autoRes.hiredCandidateId
+        ? [...workingState.recruitedIds, autoRes.hiredCandidateId]
+        : workingState.recruitedIds;
+
+      const updatedBizWithMark: BusinessUnit = {
+        ...autoRes.updatedBiz,
+        directorAutoRanMonth: workingState.month,
+        directorWeeklyActionWeek: week,
+      };
+
+      workingState = syncActiveBusinessMirrors({
+        ...workingState,
+        cash: Math.max(0, workingState.cash - autoRes.cashSpent),
+        recruitedIds: nextRecruited,
+        businesses: workingState.businesses.map((b) =>
+          b.id === biz.id ? updatedBizWithMark : b,
+        ),
+      });
+
+      directorLogs.push(
+        `【部長自動経営】${biz.name}（${autoRes.report.directorName}部長）：「${autoRes.report.plannedProjectName}」起案（予算消化 ${autoRes.report.budgetSpent}/${autoRes.report.budgetCap}万）`,
+      );
+    } else {
+      const weeklyRes = executeDirectorWeeklyStep({
+        state: workingState,
+        biz,
+        week,
+        availA,
+        availB,
+        rng,
+      });
+
+      directorBugRiskDelta += weeklyRes.bugRiskDelta;
+      workingState = syncActiveBusinessMirrors({
+        ...workingState,
+        cash: Math.max(0, workingState.cash - weeklyRes.cashSpent),
+        businesses: workingState.businesses.map((b) =>
+          b.id === biz.id ? weeklyRes.updatedBiz : b,
+        ),
+      });
+
+      if (weeklyRes.weeklyLogLines.length > 0) {
+        directorLogs.push(...weeklyRes.weeklyLogLines);
+      }
+    }
   }
 
   return { nextState: workingState, directorLogs, directorBugRiskDelta };
@@ -2533,6 +2632,7 @@ export function processMonthlySettlement(
       weeklyAccruedAdCost: 0,
       weeklyAccruedCustomerDelta: 0,
       directorAutoRanMonth: undefined,
+      directorWeeklyActionWeek: undefined,
     });
   }
 
@@ -2844,6 +2944,7 @@ export function processMonthlySettlement(
     pendingIpoReview,
     pendingEvent,
     pendingScandalNote: null,
+    monthlyEventIds: [],
     totalRevenueAccum: state.totalRevenueAccum + totalRecurringRevenue,
     consecutiveProfitMonths: netProfitAfterInterest > 0 ? state.consecutiveProfitMonths + 1 : 0,
     activeModal: state.activeModal ?? 'settlement',
@@ -2852,14 +2953,25 @@ export function processMonthlySettlement(
   });
 
   // Roll high-stakes approval queue items (Large Investments / Director Crises)
-  const newApprovals: ApprovalQueueItem[] = generateMonthlyApprovalItems(preApprovalState, rng);
-  // Roll low-frequency scale-gated Company-Wide Crisis (0-1/year, never in early small 1-biz stage)
+  // When driven by the weekly turn engine, respect the 1/month cap and use weekly-scaled RNG
+  // so Weeks 1..4 never double-trigger in the same month.
+  const approvalAlreadyRolledThisMonth =
+    fromWeeklyEngine && (preApprovalState.lastApprovalGeneratedMonth ?? -99) >= state.month;
+  const settlementApprovalRng: RngFn = fromWeeklyEngine
+    ? () => Math.min(0.9999, rng() * 4)
+    : rng;
+
+  const newApprovals: ApprovalQueueItem[] = approvalAlreadyRolledThisMonth
+    ? []
+    : generateMonthlyApprovalItems(preApprovalState, settlementApprovalRng);
+  // Roll low-frequency scale-gated Company-Wide Crisis (0-1/year, never in early small 1-biz stage;
+  // cooldown automatically blocks double-firing if already triggered in Weeks 1..3)
   const crisisItem = maybeCreateCompanyCrisisApproval(
     {
       ...preApprovalState,
       approvalQueue: [...preApprovalState.approvalQueue, ...newApprovals],
     },
-    rng,
+    settlementApprovalRng,
   );
   if (crisisItem) {
     newApprovals.unshift(crisisItem);
@@ -2873,6 +2985,7 @@ export function processMonthlySettlement(
       ].slice(0, 6)
     : [...preApprovalState.approvalQueue, ...newApprovals].slice(0, 6);
 
+  const generatedNonCrisisApproval = newApprovals.some((a) => a.kind !== 'company_crisis');
   let nextState: GameState =
     newApprovals.length > 0
       ? {
@@ -2880,6 +2993,9 @@ export function processMonthlySettlement(
           lastCompanyCrisisMonth: crisisItem
             ? state.month
             : (preApprovalState.lastCompanyCrisisMonth ?? -99),
+          lastApprovalGeneratedMonth: generatedNonCrisisApproval
+            ? state.month
+            : (preApprovalState.lastApprovalGeneratedMonth ?? -99),
           approvalQueue: combinedApprovalQueue,
           recentLog: [
             crisisItem
@@ -2897,17 +3013,24 @@ export function processMonthlySettlement(
 
 export function pickRandomEvent(state: GameState, isDevEvent: boolean, rng: RngFn = Math.random): GameEvent {
   const active = getActiveBusiness(state);
+  const monthlyBlocked = new Set<string>([
+    ...(state.monthlyEventIds ?? []),
+    ...(state.pendingEvent ? [state.pendingEvent.id] : []),
+  ]);
   const pool = CHOICE_EVENTS.filter(
     (e) =>
       (e.category === 'common' || e.category === active.type) &&
       (isDevEvent ? true : !e.isDevEvent),
   );
-  const dilemmas = pool.filter((e) => e.isDilemma && !state.seenEvents.includes(e.id));
+  const nonRepeatPool = pool.filter((e) => !monthlyBlocked.has(e.id));
+  const activePool = nonRepeatPool.length > 0 ? nonRepeatPool : pool;
+
+  const dilemmas = activePool.filter((e) => e.isDilemma && !state.seenEvents.includes(e.id));
   if (dilemmas.length > 0 && rng() < 0.65) {
     return dilemmas[Math.floor(rng() * dilemmas.length)];
   }
-  const unseen = pool.filter((e) => !state.seenEvents.includes(e.id));
-  const candidates = unseen.length > 0 ? unseen : pool;
+  const unseen = activePool.filter((e) => !state.seenEvents.includes(e.id));
+  const candidates = unseen.length > 0 ? unseen : activePool;
   return candidates[Math.floor(rng() * candidates.length)];
 }
 
@@ -2977,8 +3100,8 @@ export function advanceWeek(state: GameState, rng: RngFn = Math.random): GameSta
 
   const weekEvents: string[] = [];
 
-  // 1. Delegated Business Directors auto-management (runs once per month when idle)
-  const dirPass = runDelegatedDirectorsForMonth(workingState, rng);
+  // 1. Delegated Business Directors weekly auto-management (runs every week W1..W4 and aggregates into Monthly Report)
+  const dirPass = runDelegatedDirectorsForWeek(workingState, currentWeek, rng);
   workingState = dirPass.nextState;
   if (dirPass.directorLogs.length > 0) {
     weekEvents.push(...dirPass.directorLogs);
@@ -3060,6 +3183,8 @@ export function advanceWeek(state: GameState, rng: RngFn = Math.random): GameSta
   const completedPairs: { bizId: string; bizName: string; proj: ActiveProject }[] = [];
   const projectProgress: WeeklyProjectProgressItem[] = [];
   let triggeredDevEvent: GameEvent | null = null;
+  const directorHandledEvents: { bizId: string; title: string; detail: string }[] = [];
+  const monthlyEventIdSet = new Set<string>(workingState.monthlyEventIds ?? []);
 
   const businessesAfterDev = workingState.businesses.map((biz) => {
     if (biz.activeProjects.length === 0) return biz;
@@ -3093,20 +3218,26 @@ export function advanceWeek(state: GameState, rng: RngFn = Math.random): GameSta
         isRenewal: proj.isRenewal,
       });
 
-      // Mid-development event check around 48..99%
+      // Mid-development event check around 48..99% (max 1 interactive event per week, no duplicate in same month)
       if (
         !completed &&
         !updated.midEventTriggered &&
         updated.progress >= 48 &&
-        !triggeredDevEvent
+        !triggeredDevEvent &&
+        !workingState.pendingEvent
       ) {
         updated.midEventTriggered = true;
         if (rng() < 0.65) {
           const rolled = pickRandomEvent(workingState, true, rng);
-          if (isBusinessDelegatedActive(biz) && isMinorEventForDirector(rolled, biz, workingState)) {
-            weekEvents.push(`【現場対応】${biz.name}の部長が「${rolled.title}」を現場判断で処理しました。`);
-          } else {
-            triggeredDevEvent = rolled;
+          if (!monthlyEventIdSet.has(rolled.id)) {
+            monthlyEventIdSet.add(rolled.id);
+            if (isBusinessDelegatedActive(biz) && isMinorEventForDirector(rolled, biz, workingState)) {
+              const detail = `現場判断で「${rolled.title}」を処理しました。`;
+              weekEvents.push(`【現場対応】${biz.name}の部長が「${rolled.title}」を現場判断で処理しました。`);
+              directorHandledEvents.push({ bizId: biz.id, title: rolled.title, detail });
+            } else {
+              triggeredDevEvent = rolled;
+            }
           }
         }
       }
@@ -3126,10 +3257,21 @@ export function advanceWeek(state: GameState, rng: RngFn = Math.random): GameSta
 
   workingState = syncActiveBusinessMirrors({
     ...workingState,
-    businesses: businessesAfterDev,
+    monthlyEventIds: Array.from(monthlyEventIdSet),
+    businesses: businessesAfterDev.map((b) => {
+      const handled = directorHandledEvents.filter((h) => h.bizId === b.id);
+      if (handled.length === 0) return b;
+      return handled.reduce(
+        (acc, h) =>
+          appendDirectorWeeklyReportLine(acc, currentMonth, currentWeek, `現場判断：${h.detail}`, {
+            minorEventHandled: `${h.title}：${h.detail}`,
+          }),
+        b,
+      );
+    }),
   });
 
-  // 4. Complete 100% releases immediately
+  // 4. Complete 100% releases immediately (and record delegated business releases in Director Monthly Report)
   const releasedNames: string[] = [];
   for (const done of completedPairs) {
     const res = completeProjectRelease(workingState, done.proj, rng, done.bizId);
@@ -3146,29 +3288,60 @@ export function advanceWeek(state: GameState, rng: RngFn = Math.random): GameSta
       if (updatedBiz) bizLine.customersAfter = updatedBiz.customers;
     }
 
+    workingState = syncActiveBusinessMirrors({
+      ...workingState,
+      businesses: workingState.businesses.map((b) =>
+        b.id === done.bizId && isBusinessDelegatedActive(b)
+          ? appendDirectorWeeklyReportLine(
+              b,
+              currentMonth,
+              currentWeek,
+              `リリース完了：「${res.released.name}」（評価★${res.released.rating.toFixed(1)}・初動売上+${res.released.initialRevenue}万・新規+${res.released.newCustomers}）`,
+            )
+          : b,
+      ),
+    });
+
     weekEvents.push(
       `【リリース完了】${done.bizName}「${res.released.name}」（評価★${res.released.rating.toFixed(1)}・初動売上+${res.released.initialRevenue}万・新規+${res.released.newCustomers}）`,
     );
   }
 
-  // 5. Weekly non-dev event roll (if no dev event fired and no release just happened)
+  // 5. Weekly non-dev event roll (max 1 interactive event per week, skipped when dev event or release occurred)
   if (!triggeredDevEvent && !workingState.pendingEvent && completedPairs.length === 0) {
     if (rng() < 0.16) {
       const rolled = pickRandomEvent(workingState, false, rng);
-      const activeBiz = getActiveBusiness(workingState);
-      if (isBusinessDelegatedActive(activeBiz) && isMinorEventForDirector(rolled, activeBiz, workingState)) {
-        weekEvents.push(`【現場対応】${activeBiz.name}の部長が「${rolled.title}」を自律対応しました。`);
-      } else {
-        triggeredDevEvent = rolled;
+      if (!monthlyEventIdSet.has(rolled.id)) {
+        monthlyEventIdSet.add(rolled.id);
+        const activeBiz = getActiveBusiness(workingState);
+        if (isBusinessDelegatedActive(activeBiz) && isMinorEventForDirector(rolled, activeBiz, workingState)) {
+          const detail = `「${rolled.title}」を自律対応しました。`;
+          weekEvents.push(`【現場対応】${activeBiz.name}の部長が${detail}`);
+          workingState = syncActiveBusinessMirrors({
+            ...workingState,
+            monthlyEventIds: Array.from(monthlyEventIdSet),
+            businesses: workingState.businesses.map((b) =>
+              b.id === activeBiz.id
+                ? appendDirectorWeeklyReportLine(b, currentMonth, currentWeek, `現場判断：${detail}`, {
+                    minorEventHandled: `${rolled.title}：${detail}`,
+                  })
+                : b,
+            ),
+          });
+        } else {
+          triggeredDevEvent = rolled;
+        }
       }
     }
   }
 
   const resolvedWeeklyEvent = triggeredDevEvent as GameEvent | null;
   if (resolvedWeeklyEvent) {
+    monthlyEventIdSet.add(resolvedWeeklyEvent.id);
     workingState = {
       ...workingState,
       pendingEvent: resolvedWeeklyEvent,
+      monthlyEventIds: Array.from(monthlyEventIdSet),
       seenEvents: [...workingState.seenEvents.slice(-25), resolvedWeeklyEvent.id],
     };
     weekEvents.push(`【イベント発生】${resolvedWeeklyEvent.title}（判断が必要です）`);
@@ -3190,6 +3363,62 @@ export function advanceWeek(state: GameState, rng: RngFn = Math.random): GameSta
         ...workingState.recentLog.slice(0, 15),
       ],
     });
+  }
+
+  // 6.5. Mid-month (Weeks 1..3) Approval Queue & Company-Wide Crisis rolls (strictly capped at 1/month;
+  // Week 4 Month-End skips if already rolled this month, and advanceFourWeeks halts immediately on the exact week!)
+  if (!isWeek4) {
+    const weeklyApprovalRng: RngFn = () => Math.min(0.9999, rng() * 4);
+    const weeklyNewApprovals: ApprovalQueueItem[] =
+      (workingState.lastApprovalGeneratedMonth ?? -99) < currentMonth
+        ? generateMonthlyApprovalItems(workingState, weeklyApprovalRng)
+        : [];
+    const weeklyCrisis = maybeCreateCompanyCrisisApproval(
+      {
+        ...workingState,
+        approvalQueue: [...workingState.approvalQueue, ...weeklyNewApprovals],
+      },
+      weeklyApprovalRng,
+    );
+    if (weeklyCrisis) {
+      weeklyNewApprovals.unshift(weeklyCrisis);
+    }
+
+    if (weeklyNewApprovals.length > 0) {
+      const nextQueue = weeklyCrisis
+        ? [
+            weeklyCrisis,
+            ...workingState.approvalQueue,
+            ...weeklyNewApprovals.filter((a) => a.id !== weeklyCrisis.id),
+          ].slice(0, 6)
+        : [...workingState.approvalQueue, ...weeklyNewApprovals].slice(0, 6);
+      const generatedNonCrisis = weeklyNewApprovals.some((a) => a.kind !== 'company_crisis');
+
+      workingState = {
+        ...workingState,
+        approvalQueue: nextQueue,
+        lastCompanyCrisisMonth: weeklyCrisis
+          ? currentMonth
+          : (workingState.lastCompanyCrisisMonth ?? -99),
+        lastApprovalGeneratedMonth: generatedNonCrisis
+          ? currentMonth
+          : (workingState.lastApprovalGeneratedMonth ?? -99),
+        recentLog: [
+          weeklyCrisis
+            ? `【全社危機】${weeklyCrisis.title} 社長決裁キューへ起案されました！`
+            : `【決裁起案】${weeklyNewApprovals[0].title}`,
+          ...workingState.recentLog.slice(0, 15),
+        ],
+      };
+
+      for (const item of weeklyNewApprovals) {
+        weekEvents.push(
+          item.kind === 'company_crisis'
+            ? `【全社危機発生】${item.title}（決裁キューへ登録）`
+            : `【決裁起案】${item.title}`,
+        );
+      }
+    }
   }
 
   // 7. Advance Week OR run Week 4 Month-End Settlement
@@ -4308,7 +4537,10 @@ export function getNextGuideAction(state: GameState): {
     }
     if (active.products.length === 0 && state.businesses.length === 1) {
       return {
-        text: `${active.name}で最初の企画を決めて「次の週へ」で開発しよう！`,
+        text:
+          active.type === 'media'
+            ? '最初の事業はメディア事業！読者基盤づくりへ、まず企画を決めよう'
+            : `${active.name}で最初の企画を決めて「次の週へ」で開発しよう！`,
         targetDock: 'plan',
       };
     }

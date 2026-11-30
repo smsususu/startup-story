@@ -368,6 +368,7 @@ export interface BusinessUnit {
   weeklyAccruedAdCost?: number;
   weeklyAccruedCustomerDelta?: number;
   directorAutoRanMonth?: number;
+  directorWeeklyActionWeek?: number;
 }
 
 export interface WeeklyProjectProgressItem {
@@ -690,4 +691,7 @@ export interface GameState {
   // Synergy & Company-Wide Crisis (Phase 4D)
   lastCompanyCrisisMonth?: number;
   pendingScandalNote?: string | null;
+  // Turn-based monthly deduplication guards (Phase 6B)
+  lastApprovalGeneratedMonth?: number;
+  monthlyEventIds?: string[];
 }

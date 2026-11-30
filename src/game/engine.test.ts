@@ -2860,4 +2860,298 @@ test('Game over keeps encyclopedia & achievements but grants no new cash/fame bo
   assert.ok(merged.playthroughCount >= 2);
 });
 
+test('Phase 6B 1: Delegated director runs weekly actions across W1..W4 and aggregates ALL weekly logs into Month-End DirectorMonthlyReport within budgetCap', () => {
+  const base = createInitialGameState('media', '週次部長検証社', 'ミナト', null, true);
+  const cand = getAvailableCandidates(base)[0];
+  let state = hireCandidate({ ...base, cash: 5000 }, cand.id);
+  const emp = state.members.find((m) => !m.isFounder)!;
+
+  state = syncActiveBusinessMirrors({
+    ...state,
+    month: 18,
+    week: 1,
+    fame: 60,
+    businesses: [
+      {
+        ...state.businesses[0],
+        customers: 1200,
+        lastMonthRevenue: 900,
+        reputation: 4.1,
+      },
+    ],
+  });
+  state = appointDirector(state, state.businesses[0].id, emp.id, 'balanced', 80);
+
+  // Advance W1 -> W2 -> W3 -> W4 via advanceWeek
+  let cur = state;
+  const cashStart = cur.cash;
+  for (let w = 1; w <= 4; w++) {
+    cur = advanceWeek(cur, () => (w === 2 ? 0.1 : 0.9));
+    // Clear modal between weeks as the player closes WeeklyReport
+    while (cur.activeModal && cur.activeModal !== 'settlement') {
+      cur = closeCurrentModal(cur);
+    }
+  }
+
+  assert.equal(cur.month, 19, '4 weekly turns must settle Month 18 and advance to Month 19');
+  const settlement = cur.pendingSettlement;
+  assert.ok(settlement, 'Month-End settlement record must exist');
+  const dirReport = settlement!.directorReports?.[0];
+  assert.ok(dirReport, 'DirectorMonthlyReport must be present in Month-End settlement');
+  assert.equal(dirReport!.month, 18);
+  assert.ok(dirReport!.plannedProjectName, 'Director must have auto-planned a project');
+  assert.ok(
+    dirReport!.budgetSpent <= dirReport!.budgetCap,
+    `Aggregated weekly director spend (${dirReport!.budgetSpent}) must never exceed cap (${dirReport!.budgetCap})`,
+  );
+
+  // Verify ALL 4 weeks of director actions are aggregated without loss
+  const joined = dirReport!.summaryLines.join('\n');
+  for (const tag of ['[第1週]', '[第2週]', '[第3週]', '[第4週]']) {
+    assert.ok(
+      joined.includes(tag),
+      `Director monthly report must preserve ${tag} action log. Got:\n${joined}`,
+    );
+  }
+  assert.ok(cashStart > 0 && cur.cash > 0);
+});
+
+test('Phase 6B 2: Mid-month Approval & Company-Wide Crisis halt advanceFourWeeks on the exact week and never double-trigger in the same month', () => {
+  // 1. Mid-month Company-Wide Crisis halt on Week 1 (month 50) + no duplicate crisis in W2..W4
+  const base = createInitialGameState('media', '週次危機停止社', 'ユイ', null, true);
+  let scaled = launchNewBusiness({ ...base, month: 50, week: 1, cash: 5000, fame: 50 }, 'saas');
+  scaled = syncActiveBusinessMirrors({
+    ...scaled,
+    lastCompanyCrisisMonth: -99,
+    lastApprovalGeneratedMonth: 50, // isolate company_crisis check first
+    approvalQueue: [],
+    businesses: scaled.businesses.map((b) => ({ ...b, customers: 600, reputation: 4.0 })),
+  });
+
+  const haltedCrisis = advanceFourWeeks(scaled, () => 0.01);
+  assert.equal(haltedCrisis.month, 50, 'Must halt mid-month in Month 50 on Company-Wide Crisis');
+  assert.equal(haltedCrisis.week, 2, 'Crisis fired during W1 -> halted before W2');
+  assert.equal(haltedCrisis.pendingWeeklyReport?.endWeek, 1);
+  assert.ok(
+    haltedCrisis.pendingWeeklyReport?.stopReason?.includes('全社危機'),
+    `Expected company crisis stopReason, got "${haltedCrisis.pendingWeeklyReport?.stopReason}"`,
+  );
+  assert.equal(
+    haltedCrisis.approvalQueue.filter((a) => a.kind === 'company_crisis').length,
+    1,
+    'Exactly 1 company crisis must be queued',
+  );
+  assert.equal(haltedCrisis.lastCompanyCrisisMonth, 50);
+
+  // Resolve the crisis and finish W2..W4 with low rng -> must NOT re-trigger crisis in the same month
+  const crisisItem = haltedCrisis.approvalQueue.find((a) => a.kind === 'company_crisis')!;
+  let afterResolve = resolveApprovalItem(
+    { ...haltedCrisis, activeModal: null, pendingWeeklyReport: null, pendingEvent: null, eventQueue: [] },
+    crisisItem.id,
+    crisisItem.options[0].id,
+  );
+  for (let w = 2; w <= 4; w++) {
+    afterResolve = advanceWeek({ ...afterResolve, pendingEvent: null }, () => 0.01);
+    while (afterResolve.activeModal) afterResolve = closeCurrentModal(afterResolve);
+  }
+  assert.equal(
+    afterResolve.approvalQueue.filter((a) => a.kind === 'company_crisis').length,
+    0,
+    'Company crisis must NOT double-trigger in W2..W4 of the same month',
+  );
+
+  // 2. Mid-month Approval Queue (Large Investment / Director Crisis) halts advanceFourWeeks on W1 and caps at 1/month
+  let apprState = createInitialGameState('media', '週次決裁停止社', 'カイ', null, true);
+  apprState = syncActiveBusinessMirrors({
+    ...apprState,
+    month: 18,
+    week: 1,
+    cash: 3000,
+    lastApprovalGeneratedMonth: -99,
+    lastCompanyCrisisMonth: 18, // isolate non-crisis approval
+    approvalQueue: [],
+  });
+  const haltedAppr = advanceFourWeeks(apprState, () => 0.01);
+  assert.equal(haltedAppr.month, 18, 'Must halt mid-month in Month 18 on new Approval item');
+  assert.equal(haltedAppr.week, 2, 'Approval fired during W1 -> halted before W2');
+  assert.ok(
+    haltedAppr.pendingWeeklyReport?.stopReason?.includes('決裁'),
+    `Expected approval stopReason, got "${haltedAppr.pendingWeeklyReport?.stopReason}"`,
+  );
+  assert.equal(haltedAppr.lastApprovalGeneratedMonth, 18);
+  const apprCountW1 = haltedAppr.approvalQueue.length;
+  assert.ok(apprCountW1 >= 1, 'At least 1 approval item must be queued');
+
+  // Advancing W2..W4 of Month 18 must NOT generate a duplicate non-crisis approval in the same month
+  let curAppr: typeof haltedAppr = {
+    ...haltedAppr,
+    activeModal: null,
+    pendingWeeklyReport: null,
+    pendingEvent: null,
+    eventQueue: [],
+  };
+  for (let w = 2; w <= 4; w++) {
+    curAppr = advanceWeek({ ...curAppr, pendingEvent: null }, () => 0.01);
+    while (curAppr.activeModal) curAppr = closeCurrentModal(curAppr);
+  }
+  assert.equal(
+    curAppr.approvalQueue.length,
+    apprCountW1,
+    'Non-crisis approval must NOT double-trigger in W2..W4 of the same month',
+  );
+});
+
+test('Phase 6B 3: Freshness decay, bank loan repayment, economy transition, and Media cross-referral synergy execute ONLY at Week 4 Month-End with zero double-counting', () => {
+  const base = createInitialGameState('media', '月末精算整合社', 'ハル', null, true);
+  let state = launchNewBusiness({ ...base, month: 50, week: 1, cash: 6000, fame: 60 }, 'saas');
+  const agedProduct = {
+    id: 'prod_aged_m40',
+    name: '定番企画',
+    axisAId: 'tech',
+    axisBId: 'biz',
+    axisALabel: 'テック',
+    axisBLabel: 'ビジネス層',
+    synergy: 'good' as const,
+    quality: 72,
+    appeal: 70,
+    rating: 4.2,
+    newCustomers: 300,
+    initialRevenue: 120,
+    totalRevenue: 120,
+    releaseMonth: 40, // age 10 >= 4 grace months -> decays -3 at Month 50 settlement ONLY
+    wasTrend: false,
+    wasBuzz: false,
+    wasControversy: false,
+    reviews: [],
+    freshness: 100,
+    lastRefreshedMonth: 40,
+  };
+
+  state = syncActiveBusinessMirrors({
+    ...state,
+    month: 50,
+    week: 1,
+    cash: 6000,
+    economyCycle: { phase: 'normal', monthsRemaining: 1, nextPhase: 'boom' },
+    bankLoans: [
+      {
+        id: 'loan_w4_only',
+        lenderName: 'テスト銀行',
+        principal: 1200,
+        remainingPrincipal: 1200,
+        annualRate: 0.06,
+        termMonths: 12,
+        remainingMonths: 12,
+        monthlyPrincipal: 100,
+        startedMonth: 49,
+      },
+    ],
+    businesses: state.businesses.map((b) =>
+      b.type === 'media'
+        ? { ...b, customers: 800, reputation: 4.2, adPlanId: 'sns_basic', products: [agedProduct] }
+        : { ...b, customers: 200, reputation: 4.0, adPlanId: 'none' },
+    ),
+  });
+
+  const expectedReferralPreview = getMediaReferralPreview(state);
+  assert.ok(expectedReferralPreview.totalMonthlyReferrals > 0, 'Media synergy preview must be positive');
+
+  // Weeks 1, 2, 3: freshness, bank loan, economy cycle must NOT tick early
+  let cur = state;
+  for (let w = 1; w <= 3; w++) {
+    cur = advanceWeek(cur, () => 0.99);
+    while (cur.activeModal) cur = closeCurrentModal(cur);
+
+    assert.equal(cur.month, 50, `After W${w}, month must remain 50`);
+    assert.equal(cur.week, (w + 1) as 2 | 3 | 4);
+    assert.equal(
+      cur.businesses[0].products[0].freshness,
+      100,
+      `Product freshness must NOT decay during W${w}`,
+    );
+    assert.equal(
+      cur.bankLoans[0].remainingMonths,
+      12,
+      `Bank loan must NOT repay during W${w}`,
+    );
+    assert.equal(
+      cur.bankLoans[0].remainingPrincipal,
+      1200,
+      `Bank loan principal must stay 1200 during W${w}`,
+    );
+    assert.equal(
+      cur.economyCycle.phase,
+      'normal',
+      `Economy cycle must NOT transition during W${w}`,
+    );
+  }
+
+  const saasCustomersBeforeW4 = cur.businesses.find((b) => b.type === 'saas')!.customers;
+  const mediaAdAccruedBeforeW4 = cur.businesses[0].weeklyAccruedAdCost ?? 0;
+
+  // Week 4 (Month-End): ALL 4 monthly systems fire ONCE cleanly
+  const afterW4 = advanceWeek(cur, () => 0.99);
+  assert.equal(afterW4.month, 51, 'W4 must settle Month 50 and advance to Month 51');
+  assert.equal(afterW4.businesses[0].products[0].freshness, 97, 'Freshness must decay by -3 ONCE at W4');
+  assert.equal(afterW4.bankLoans[0].remainingMonths, 11, 'Bank loan remainingMonths must decrement ONCE at W4');
+  assert.equal(afterW4.bankLoans[0].remainingPrincipal, 1100, 'Bank loan principal must drop by 100 ONCE at W4');
+  assert.equal(afterW4.economyCycle.phase, 'boom', 'Economy cycle must transition to boom ONCE at W4');
+
+  const rec = afterW4.pendingSettlement!;
+  assert.ok(rec, 'Month 50 settlement record must exist');
+  assert.equal(rec.adCost, 18, 'Weekly accrued sns_basic ad cost must reconcile to exact 18万 (zero double-counting)');
+  assert.ok(mediaAdAccruedBeforeW4 > 0 && mediaAdAccruedBeforeW4 <= 18);
+  assert.ok((rec.totalMediaReferralCustomers ?? 0) > 0, 'Media cross-referral synergy must be recorded at W4');
+  const saasPL = rec.businessPLs?.find((p) => p.businessType === 'saas');
+  assert.ok((saasPL?.mediaReferralCustomers ?? 0) > 0, 'SaaS business must receive Media referral customers at W4');
+  assert.ok(
+    afterW4.businesses.find((b) => b.type === 'saas')!.customers >= saasCustomersBeforeW4,
+    'SaaS customers must reflect Media cross-referral boost at W4',
+  );
+  // Reset weekly ledgers cleanly
+  assert.equal(afterW4.businesses[0].weeklyAccruedAdCost, 0);
+  assert.equal(afterW4.businesses[0].weeklyAccruedRecurringRev, 0);
+});
+
+test('Phase 6B 4: Default new startup begins as Media with synergy log & guide, Years 5/7/9 unlock all types, and legacy non-Media saves resume unchanged', () => {
+  // 1. Default new startup is Media
+  const mediaStart = createInitialGameState(undefined, 'メディア新社', 'ミナト', null, true);
+  assert.equal(mediaStart.companyType, 'media');
+  assert.equal(mediaStart.businesses[0].type, 'media');
+  assert.ok(
+    mediaStart.recentLog[0].includes('メディア事業') && mediaStart.recentLog[0].includes('送客シナジー'),
+    `Opening log must explain Media foundation & synergy, got "${mediaStart.recentLog[0]}"`,
+  );
+  const initialGuide = getNextGuideAction(mediaStart);
+  assert.ok(initialGuide.text.includes('メディア事業'), `Initial guide must mention Media, got "${initialGuide.text}"`);
+  assert.equal(initialGuide.targetDock, 'plan');
+
+  // 2. Years 5 / 7 / 9 unlock launching SaaS, Food, EC freely
+  let expanded = launchNewBusiness({ ...mediaStart, month: 49, cash: 10000 }, 'saas');
+  expanded = launchNewBusiness({ ...expanded, month: 73, cash: 10000 }, 'food');
+  expanded = launchNewBusiness({ ...expanded, month: 97, cash: 10000 }, 'ec');
+  assert.deepEqual(
+    expanded.businesses.map((b) => b.type),
+    ['media', 'saas', 'food', 'ec'],
+    'Years 5/7/9 must allow launching all remaining business types',
+  );
+
+  // 3. Existing non-Media first-business save (e.g. SaaS) resumes untouched through migrateGameState & export/import
+  const legacySaas = createInitialGameState('saas', '既存SaaS社', 'ケン', null, true);
+  const migrated = migrateGameState({ ...legacySaas, month: 24, cash: 1850 });
+  assert.equal(migrated.companyType, 'saas', 'Legacy SaaS save must NOT be converted to Media');
+  assert.equal(migrated.businesses[0].type, 'saas', 'Legacy SaaS 1st business must remain SaaS');
+  assert.equal(migrated.month, 24);
+  assert.equal(migrated.cash, 1850);
+
+  const exported = exportSaveString(migrated);
+  const imported = importSaveString(exported);
+  assert.equal(imported.ok, true);
+  if (imported.ok) {
+    assert.equal(imported.state.companyType, 'saas');
+    assert.equal(imported.state.businesses[0].type, 'saas');
+  }
+});
+
+
 

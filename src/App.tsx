@@ -162,7 +162,7 @@ export default function App() {
     }
 
     if (autostart) {
-      const fresh = createInitialGameState('saas', '株式会社ネクストワークス', 'ミナト', null, true);
+      const fresh = createInitialGameState('media', '株式会社ネクストワークス', 'ミナト', null, true);
       saveGameToStorage(fresh);
       initialBoot.current = { screen: 'playing', game: fresh };
     } else if (inSession && saved && saved.activeModal !== 'gameover') {
