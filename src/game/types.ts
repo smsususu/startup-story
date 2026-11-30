@@ -37,6 +37,7 @@ export type ActiveModal =
   | 'exit_offer'
   | 'approval'
   | 'weekly_report'
+  | 'headhunt_join'
   | 'gameover';
 
 export type DirectorPolicy = 'conservative' | 'balanced' | 'aggressive';
@@ -273,6 +274,9 @@ export interface Member {
   hiringTier?: 'standard' | 'veteran';
   onboardingMonthsLeft?: number;
   onboardingTotalMonths?: number;
+  isLegendary?: boolean;
+  legendaryTitle?: string;
+  customSpeechBubbles?: string[];
 }
 
 export interface CandidateTemplate {
@@ -286,6 +290,52 @@ export interface CandidateTemplate {
   personality: PersonalityId;
   bio: string;
   appearance: PixelAppearance;
+}
+
+export interface LegendaryCandidate {
+  id: string;
+  name: string;
+  title: string;
+  role: MemberRole;
+  skill: number;
+  speed: number;
+  salary: number; // 万円/月
+  headhuntFee: number; // 万円（契約時の一時金）
+  personality: PersonalityId;
+  bio: string;
+  appearance: PixelAppearance;
+  rumorHint: string;
+  unlockConditionLabel: string;
+  minReputation: number; // 必要全社評判（未満だと断られる）
+  joinHeadline: string;
+  joinSpeech: string;
+  rejectSpeech: string;
+  customSpeechBubbles: string[];
+}
+
+export interface HeadhuntJoinNotice {
+  candidateId: string;
+  name: string;
+  title: string;
+  role: MemberRole;
+  skill: number;
+  speed: number;
+  salary: number;
+  headhuntFee: number;
+  businessName: string;
+  appearance: PixelAppearance;
+  headline: string;
+  speech: string;
+  fameGain: number;
+}
+
+export interface HeadhuntRejectionNotice {
+  candidateId: string;
+  name: string;
+  title: string;
+  currentReputation: number;
+  requiredReputation: number;
+  message: string;
 }
 
 export interface AxisItem {
@@ -755,4 +805,7 @@ export interface GameState {
   // 買収市場（M&A）
   acquisitionMarket?: AcquisitionCandidate[];
   lastAcquisitionMarketRefreshMonth?: number;
+  // ヘッドハンティング（伝説級人材）
+  pendingHeadhuntJoin?: HeadhuntJoinNotice | null;
+  lastHeadhuntRejection?: HeadhuntRejectionNotice | null;
 }

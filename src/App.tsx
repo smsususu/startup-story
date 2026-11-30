@@ -18,6 +18,7 @@ import {
   ChoiceEventModal,
   ExitOfferModal,
   GameOverModal,
+  HeadhuntJoinModal,
   IpoReviewModal,
   MonthlySettlementModal,
   PendingApprovalConfirmModal,
@@ -44,12 +45,14 @@ import {
   advanceWeek,
   applyOfflineTimeCompensation,
   appointDirector,
+  attemptHeadhuntCandidate,
   buildCarryOverAfterGameOver,
   buildCarryOverFromState,
   closeCurrentModal,
   createInitialGameState,
   dismissApprovalOutcome,
   dismissDirector,
+  dismissHeadhuntRejection,
   dismissMember,
   dismissMigrationNotice,
   executeExit,
@@ -293,6 +296,7 @@ export default function App() {
     else if (modal === 'settlement') sound.coin();
     else if (modal === 'gameover') sound.gameover();
     else if (modal === 'weekly_report') sound.confirm();
+    else if (modal === 'headhunt_join') sound.fanfare();
     else sound.click();
   };
 
@@ -396,6 +400,25 @@ export default function App() {
   const handleHire = (candidateId: string) => {
     sound.coin();
     commitState((prev) => hireCandidate(prev, candidateId));
+  };
+
+  const handleHeadhunt = (candidateId: string) => {
+    commitState((prev) => {
+      const next = attemptHeadhuntCandidate(prev, candidateId);
+      if (next.activeModal === 'headhunt_join') {
+        sound.fanfare();
+      } else if (next.lastHeadhuntRejection && next.lastHeadhuntRejection !== prev.lastHeadhuntRejection) {
+        sound.alert();
+      } else {
+        sound.click();
+      }
+      return next;
+    });
+  };
+
+  const handleDismissHeadhuntRejection = () => {
+    sound.click();
+    commitState((prev) => dismissHeadhuntRejection(prev));
   };
 
   const handleRaiseMember = (memberId: string) => {
@@ -684,6 +707,8 @@ export default function App() {
                 state={game}
                 onClose={handleCloseModal}
                 onHire={handleHire}
+                onHeadhunt={handleHeadhunt}
+                onDismissHeadhuntRejection={handleDismissHeadhuntRejection}
               />
             )}
 
@@ -743,6 +768,10 @@ export default function App() {
 
             {game.activeModal === 'weekly_report' && (
               <WeeklyReportModal state={game} onClose={handleCloseModal} />
+            )}
+
+            {game.activeModal === 'headhunt_join' && (
+              <HeadhuntJoinModal state={game} onClose={handleCloseModal} />
             )}
 
             {game.activeModal === 'event' && (

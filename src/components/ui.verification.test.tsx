@@ -9,6 +9,7 @@ import { MenuHubModal } from './modals/MenuHubModal';
 import {
   AnnualUnlockModal,
   GameOverModal,
+  HeadhuntJoinModal,
   IpoReviewModal,
   MonthlySettlementModal,
 } from './modals/EventAndResultModals';
@@ -17,11 +18,14 @@ import { ManagementModal } from './modals/ManagementModal';
 import { ApprovalQueueModal } from './modals/ApprovalQueueModal';
 import { FinanceModal } from './modals/FinanceModal';
 import { HelpModal } from './modals/HelpAndSettingsModals';
+import { RecruitModal } from './modals/RecruitModal';
+import { TeamModal } from './modals/TeamModal';
 import { PortfolioView } from './PortfolioView';
 import { SetupScreen } from './SetupScreen';
 import {
   advanceWeek,
   appointDirector,
+  attemptHeadhuntCandidate,
   beginDevelopmentPhase,
   closeCurrentModal,
   createInitialGameState,
@@ -846,6 +850,83 @@ test('UI Verification 11: PortfolioView M&A Market, ApprovalQueueModal M&A finan
   assert.ok(helpHtml.includes('data-testid="help-ma-card"'));
   assert.ok(helpHtml.includes('買収市場（M&amp;A）と統合摩擦（PMI）'));
 });
+
+test('UI Verification 12: Headhunting renders silhouette rumors, unlocked legendary cards, low-rep rejection banner, HeadhuntJoinModal, TeamModal LEGEND badge, and HelpModal card', () => {
+  // 1. Fresh state: all 4 legendary candidates appear as silhouette rumors in RecruitModal
+  const fresh = createInitialGameState('media', 'ヘッドハントUI社', 'ミナト', null, true);
+  const lockedRecruitHtml = renderToStaticMarkup(
+    React.createElement(RecruitModal, {
+      state: fresh,
+      onClose: noop,
+      onHire: noop,
+      onHeadhunt: noop,
+      onDismissHeadhuntRejection: noop,
+    }),
+  );
+  assert.ok(lockedRecruitHtml.includes('data-testid="headhunt-section"'));
+  assert.ok(lockedRecruitHtml.includes('data-testid="headhunt-locked-lh_kurokawa"'));
+  assert.ok(lockedRecruitHtml.includes('未解禁 · 業界の噂'));
+  assert.ok(lockedRecruitHtml.includes('？？？'));
+
+  // 2. Unlocked state with low reputation -> shows unlocked card AND rejection banner after failed offer
+  const unlockedLowRep = syncActiveBusinessMirrors({
+    ...fresh,
+    month: 26,
+    cash: 2500,
+    totalRevenueAccum: 3500,
+    businesses: [{ ...fresh.businesses[0], reputation: 3.1 }],
+  });
+  const afterReject = attemptHeadhuntCandidate(unlockedLowRep, 'lh_kurokawa');
+  const rejectHtml = renderToStaticMarkup(
+    React.createElement(RecruitModal, {
+      state: afterReject,
+      onClose: noop,
+      onHire: noop,
+      onHeadhunt: noop,
+      onDismissHeadhuntRejection: noop,
+    }),
+  );
+  assert.ok(rejectHtml.includes('data-testid="headhunt-card-lh_kurokawa"'));
+  assert.ok(rejectHtml.includes('黒川 ジン'));
+  assert.ok(rejectHtml.includes('元メガテック伝説CTO'));
+  assert.ok(rejectHtml.includes('data-testid="headhunt-rejection-banner"'));
+  assert.ok(rejectHtml.includes('オファー辞退'));
+
+  // 3. Raising reputation and hiring opens HeadhuntJoinModal and displays LEGEND badge in TeamModal
+  const highRep = syncActiveBusinessMirrors({
+    ...afterReject,
+    businesses: [{ ...afterReject.businesses[0], reputation: 4.0 }],
+  });
+  const hired = attemptHeadhuntCandidate(highRep, 'lh_kurokawa');
+  const joinHtml = renderToStaticMarkup(
+    React.createElement(HeadhuntJoinModal, {
+      state: hired,
+      onClose: noop,
+    }),
+  );
+  assert.ok(joinHtml.includes('data-testid="headhunt-join-modal"'));
+  assert.ok(joinHtml.includes('伝説級人材・入社決定！'));
+  assert.ok(joinHtml.includes('黒川 ジン'));
+  assert.ok(joinHtml.includes('知名度 +25'));
+
+  const teamHtml = renderToStaticMarkup(
+    React.createElement(TeamModal, {
+      state: closeCurrentModal(hired),
+      onClose: noop,
+      onRaiseMember: noop,
+      onRestMember: noop,
+      onDismissMember: noop,
+    }),
+  );
+  assert.ok(teamHtml.includes('data-testid="team-legend-badge-lh_kurokawa"'));
+  assert.ok(teamHtml.includes('元メガテック伝説CTO'));
+
+  // 4. HelpModal includes Headhunting guidance card
+  const helpHtml = renderToStaticMarkup(React.createElement(HelpModal, { onClose: noop }));
+  assert.ok(helpHtml.includes('data-testid="help-headhunt-card"'));
+  assert.ok(helpHtml.includes('ヘッドハンティング（伝説級人材）'));
+});
+
 
 
 

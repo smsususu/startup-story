@@ -12,6 +12,7 @@ import {
 import { ECONOMY_CYCLE_META, getEquityControlStatus } from '../../game/realism';
 import { EventChoice, GameState } from '../../game/types';
 import { ModalFrame } from './ModalFrame';
+import { PixelAvatar } from '../PixelAvatar';
 import { trackEvent } from '../../analytics';
 import { buildClearShareText, buildGameOverShareText, openXShare } from '../../share';
 import { MarketShareBar, QuarterlyChartSvg } from './MenuModal';
@@ -1329,5 +1330,89 @@ function ShareToXButton({ text, kind }: { text: string; kind: 'clear' | 'gameove
     >
       𝕏 で結果をシェアする
     </button>
+  );
+}
+
+export function HeadhuntJoinModal({
+  state,
+  onClose,
+}: {
+  state: GameState;
+  onClose: () => void;
+}) {
+  const notice = state.pendingHeadhuntJoin;
+  if (!notice) return null;
+  const cfg = COMPANY_TYPES[state.companyType];
+
+  return (
+    <ModalFrame
+      title="伝説級人材・入社決定！"
+      subtitle={`${notice.businessName} へ電撃参画`}
+      headerBg="#b45309"
+      canClose={false}
+      footer={
+        <button
+          type="button"
+          data-testid="headhunt-join-close"
+          onClick={onClose}
+          className="pixel-btn w-full min-h-[46px] bg-amber-400 text-[#1e1b18] rounded-lg text-[15px] font-extrabold"
+        >
+          オフィスで迎える！
+        </button>
+      }
+    >
+      <div className="flex flex-col gap-3" data-testid="headhunt-join-modal">
+        <div className="p-3 bg-gradient-to-br from-amber-50 to-amber-100/80 border-2 border-amber-700 rounded-lg flex items-center gap-3">
+          <div className="bg-white border-2 border-amber-700 rounded-md p-1 shrink-0">
+            <PixelAvatar appearance={notice.appearance} size={58} />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="px-1.5 py-0.5 bg-amber-500 text-[#1e1b18] border border-[#1e1b18] rounded text-[10px] font-extrabold">
+                LEGEND
+              </span>
+              <span className="text-[11px] font-extrabold text-amber-900">
+                {cfg.roleNames[notice.role]}
+              </span>
+            </div>
+            <div className="text-[17px] font-extrabold text-[#1e1b18] mt-0.5">{notice.name}</div>
+            <div className="text-[12px] font-extrabold text-amber-900">{notice.title}</div>
+          </div>
+        </div>
+
+        <div className="text-[14px] font-extrabold text-[#1e1b18] text-center">
+          {notice.headline}
+        </div>
+
+        <div className="p-3 bg-[#fffef9] border-2 border-[#1e1b18] rounded-lg text-[13px] font-bold text-[#1e1b18] leading-relaxed">
+          「{notice.speech}」
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="pixel-panel p-2 rounded-lg">
+            <div className="text-[11px] text-stone-600">専門力 / 機動力</div>
+            <div className="font-num text-[14px] font-extrabold text-[#1e1b18]">
+              {notice.skill} / {notice.speed}
+            </div>
+          </div>
+          <div className="pixel-panel p-2 rounded-lg">
+            <div className="text-[11px] text-stone-600">月給 / 契約費</div>
+            <div className="font-num text-[13px] font-extrabold text-[#1e1b18]">
+              {notice.salary}万 / {notice.headhuntFee}万
+            </div>
+          </div>
+          <div className="pixel-panel p-2 rounded-lg bg-amber-50">
+            <div className="text-[11px] text-amber-900">話題効果</div>
+            <div className="font-num text-[14px] font-extrabold text-amber-900">
+              知名度 +{notice.fameGain}
+            </div>
+          </div>
+        </div>
+
+        <div className="p-2 bg-emerald-50 border border-emerald-400 rounded-lg text-[11px] font-bold text-emerald-950 leading-snug">
+          入社初日から<strong>即戦力100%（育成期間なし）</strong>で稼働し、オフィスで固有のセリフを発言します。事業の成熟条件を満たせば<strong>事業部長への任命</strong>も可能です。
+        </div>
+      </div>
+    </ModalFrame>
   );
 }

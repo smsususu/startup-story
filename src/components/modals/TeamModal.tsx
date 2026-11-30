@@ -64,6 +64,14 @@ export function TeamModal({
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
+                      {m.isLegendary && (
+                        <span
+                          data-testid={`team-legend-badge-${m.id}`}
+                          className="text-[10px] font-extrabold px-1.5 py-0.5 bg-amber-400 text-[#1e1b18] border border-[#1e1b18] rounded shrink-0"
+                        >
+                          LEGEND
+                        </span>
+                      )}
                       <span className="text-[15px] font-extrabold truncate">{m.name}</span>
                       {isLoyaltyDanger && (
                         <span className="text-[11px] font-extrabold px-1.5 py-0.5 bg-red-600 text-white rounded shrink-0">
@@ -76,6 +84,7 @@ export function TeamModal({
                     </span>
                   </div>
                   <div className="text-[12px] text-stone-600 font-bold">
+                    {m.legendaryTitle ? `${m.legendaryTitle} · ` : ''}
                     {roleName} · {pMeta.label}
                   </div>
                   {(() => {

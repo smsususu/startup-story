@@ -42,12 +42,14 @@ interface ActorRuntime {
   bubbleText: string | null;
   bubbleTimer: number;
   bubbleDanger: boolean;
+  bubbleLegendary?: boolean;
 }
 
 interface HtmlSpeechBubble {
   id: string;
   text: string;
   danger: boolean;
+  legendary?: boolean;
   leftPct: number;
   topPct: number;
 }
@@ -402,9 +404,18 @@ export function OfficeCanvas({
               const isDirectorSpeaker =
                 Boolean(curBiz.director && curBiz.director.memberId === member.id);
               const isDanger = !member.isFounder && member.loyalty <= 40;
+              const hasCustomLegendLines =
+                Boolean(member.isLegendary && member.customSpeechBubbles && member.customSpeechBubbles.length > 0);
               let lines: string[];
               let dangerFlag = isDanger;
-              if (isDelegated && isDirectorSpeaker && (isWorkingProjects || Math.random() < 0.65)) {
+              let legendaryFlag = false;
+              if (isDanger) {
+                lines = isDelegated && isDirectorSpeaker ? DIRECTOR_SPEECH_BUBBLES.lowLoyalty : bubblePool.dissatisfied;
+                dangerFlag = true;
+              } else if (hasCustomLegendLines && Math.random() < 0.78) {
+                lines = member.customSpeechBubbles!;
+                legendaryFlag = true;
+              } else if (isDelegated && isDirectorSpeaker && (isWorkingProjects || Math.random() < 0.65)) {
                 if (member.loyalty <= 45) {
                   lines = DIRECTOR_SPEECH_BUBBLES.lowLoyalty;
                   dangerFlag = true;
@@ -413,9 +424,6 @@ export function OfficeCanvas({
                 } else {
                   lines = DIRECTOR_SPEECH_BUBBLES[curBiz.directorPolicy];
                 }
-              } else if (isDanger) {
-                lines = bubblePool.dissatisfied;
-                dangerFlag = true;
               } else if (isWorkingProjects) {
                 if (isDelegated && Math.random() < 0.35) {
                   lines = DIRECTOR_SPEECH_BUBBLES[curBiz.directorPolicy];
@@ -435,6 +443,7 @@ export function OfficeCanvas({
               speaker.bubbleText = lines[Math.floor(Math.random() * lines.length)];
               speaker.bubbleTimer = 175;
               speaker.bubbleDanger = dangerFlag;
+              speaker.bubbleLegendary = legendaryFlag;
             }
           }
           nextBubbleCooldownRef.current = isWorkingProjects
@@ -518,10 +527,11 @@ export function OfficeCanvas({
           id: actor.id,
           text: actor.bubbleText,
           danger: actor.bubbleDanger,
+          legendary: actor.bubbleLegendary,
           leftPct: coords.leftPct,
           topPct: coords.topPct,
         });
-        sig += `${actor.id}|${actor.bubbleText}|${actor.bubbleDanger ? 1 : 0};`;
+        sig += `${actor.id}|${actor.bubbleText}|${actor.bubbleDanger ? 1 : 0}|${actor.bubbleLegendary ? 1 : 0};`;
         const el = bubbleDomMapRef.current.get(actor.id);
         if (el) {
           el.style.left = `${coords.leftPct.toFixed(2)}%`;
@@ -587,6 +597,7 @@ export function OfficeCanvas({
                 }}
                 data-testid="speech-bubble"
                 data-danger={b.danger ? 'true' : 'false'}
+                data-legendary={b.legendary ? 'true' : 'false'}
                 style={{
                   left: `${b.leftPct.toFixed(2)}%`,
                   top: `${b.topPct.toFixed(2)}%`,
@@ -595,7 +606,9 @@ export function OfficeCanvas({
                 className={`absolute max-w-[196px] px-2.5 py-1 rounded-md border-2 text-[12px] font-extrabold leading-tight whitespace-nowrap select-none ${
                   b.danger
                     ? 'bg-red-50 text-red-900 border-red-700 shadow-[0_2px_0_#991b1b]'
-                    : 'bg-[#fffef9] text-[#1e1b18] border-[#1e1b18] shadow-[0_2px_0_#1e1b18]'
+                    : b.legendary
+                      ? 'bg-amber-50 text-amber-950 border-amber-700 shadow-[0_2px_0_#b45309]'
+                      : 'bg-[#fffef9] text-[#1e1b18] border-[#1e1b18] shadow-[0_2px_0_#1e1b18]'
                 }`}
               >
                 <span className="block truncate">{b.text}</span>
@@ -604,7 +617,9 @@ export function OfficeCanvas({
                   className={`absolute left-1/2 -bottom-[6px] -translate-x-1/2 w-2.5 h-2.5 rotate-45 border-r-2 border-b-2 ${
                     b.danger
                       ? 'bg-red-50 border-red-700'
-                      : 'bg-[#fffef9] border-[#1e1b18]'
+                      : b.legendary
+                        ? 'bg-amber-50 border-amber-700'
+                        : 'bg-[#fffef9] border-[#1e1b18]'
                   }`}
                 />
               </div>

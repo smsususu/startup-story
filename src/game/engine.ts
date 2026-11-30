@@ -113,6 +113,11 @@ import {
   getIntegrationStatus,
   sanitizeAcquisitionMarket,
 } from './acquisition';
+import {
+  HEADHUNT_FAME_GAIN,
+  getLegendaryCandidateById,
+  isLegendaryCandidateUnlocked,
+} from './headhunting';
 
 export const SAVE_VERSION = 8;
 export const WEEKLY_INTERVENTIONS_PER_WEEK = 1;
@@ -524,6 +529,19 @@ function sanitizeBusinessUnit(rawBiz: Partial<BusinessUnit>, idx: number, year: 
           typeof m.onboardingTotalMonths === 'number' && !m.isFounder
             ? Math.max(0, Math.round(m.onboardingTotalMonths))
             : 0,
+        isLegendary: m.isLegendary ? true : undefined,
+        legendaryTitle:
+          typeof m.legendaryTitle === 'string' && m.legendaryTitle.length > 0
+            ? m.legendaryTitle
+            : m.isLegendary
+              ? getLegendaryCandidateById(m.id)?.title
+              : undefined,
+        customSpeechBubbles:
+          Array.isArray(m.customSpeechBubbles) && m.customSpeechBubbles.length > 0
+            ? m.customSpeechBubbles.filter((s): s is string => typeof s === 'string' && s.length > 0)
+            : m.isLegendary
+              ? getLegendaryCandidateById(m.id)?.customSpeechBubbles
+              : undefined,
       }))
     : [];
 
@@ -846,6 +864,8 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
         : raw.acquisitionMarket === undefined && canAcquireAnyBusiness({ month, businesses }).ok
           ? month
           : 0,
+    pendingHeadhuntJoin: raw.pendingHeadhuntJoin ?? null,
+    lastHeadhuntRejection: raw.lastHeadhuntRejection ?? null,
   };
 
   return syncActiveBusinessMirrors(migrated);
@@ -1021,6 +1041,8 @@ export function createInitialGameState(
     monthlyEventIds: [],
     acquisitionMarket: [],
     lastAcquisitionMarketRefreshMonth: 0,
+    pendingHeadhuntJoin: null,
+    lastHeadhuntRejection: null,
   };
 
   return applyFameUnlocks(syncActiveBusinessMirrors(state));
@@ -4058,6 +4080,8 @@ export function closeCurrentModal(state: GameState): GameState {
     pendingAnnualUnlock: state.activeModal === 'annual_unlock' ? null : state.pendingAnnualUnlock,
     pendingIpoReview: state.activeModal === 'ipo_review' ? null : state.pendingIpoReview,
     pendingWeeklyReport: state.activeModal === 'weekly_report' ? null : state.pendingWeeklyReport,
+    pendingHeadhuntJoin: state.activeModal === 'headhunt_join' ? null : state.pendingHeadhuntJoin,
+    lastHeadhuntRejection: state.activeModal === 'recruit' ? null : state.lastHeadhuntRejection,
     activeModal: nextQueued ?? null,
     eventQueue: restQueue,
   };
@@ -4110,6 +4134,113 @@ export function hireCandidate(state: GameState, candidateId: string): GameState 
   );
 
   return evaluateStageAndAchievements(nextState);
+}
+
+export function dismissHeadhuntRejection(state: GameState): GameState {
+  if (!state.lastHeadhuntRejection) return state;
+  return {
+    ...state,
+    lastHeadhuntRejection: null,
+  };
+}
+
+export function attemptHeadhuntCandidate(state: GameState, candidateId: string): GameState {
+  const candidate = getLegendaryCandidateById(candidateId);
+  if (!candidate) return state;
+
+  const active = getActiveBusiness(state);
+  if (active.members.length >= getMaxMembers(state, active)) return state;
+
+  const alreadyRecruited =
+    state.recruitedIds.includes(candidateId) ||
+    state.businesses.some((b) => b.members.some((m) => m.id === candidateId));
+  if (alreadyRecruited) return state;
+
+  if (!isLegendaryCandidateUnlocked(candidate, state)) return state;
+  if (state.cash < candidate.headhuntFee) return state;
+
+  const currentRep = Math.round(state.reputation * 10) / 10;
+  if (currentRep < candidate.minReputation) {
+    return {
+      ...state,
+      lastHeadhuntRejection: {
+        candidateId: candidate.id,
+        name: candidate.name,
+        title: candidate.title,
+        currentReputation: currentRep,
+        requiredReputation: candidate.minReputation,
+        message: candidate.rejectSpeech,
+      },
+      recentLog: [
+        `【ヘッドハンティング辞退】${candidate.name}（${candidate.title}）に評判不足（現在★${currentRep.toFixed(1)}／必要★${candidate.minReputation.toFixed(1)}以上）でオファーを断られました。評判を上げて再挑戦できます。`,
+        ...state.recentLog.slice(0, 14),
+      ],
+    };
+  }
+
+  const newMember: Member = {
+    id: candidate.id,
+    name: candidate.name,
+    role: candidate.role,
+    skill: candidate.skill,
+    speed: candidate.speed,
+    level: 3,
+    exp: 0,
+    fatigue: 0,
+    loyalty: 86,
+    monthsWithoutRest: 0,
+    monthsWithoutRaise: 0,
+    salary: candidate.salary,
+    hiringFee: candidate.headhuntFee,
+    personality: candidate.personality,
+    bio: candidate.bio,
+    appearance: candidate.appearance,
+    restingMonths: 0,
+    hiringTier: 'veteran',
+    onboardingMonthsLeft: 0,
+    onboardingTotalMonths: 0,
+    isLegendary: true,
+    legendaryTitle: candidate.title,
+    customSpeechBubbles: [...candidate.customSpeechBubbles],
+  };
+
+  let nextState = updateActiveBusiness(
+    {
+      ...state,
+      cash: state.cash - candidate.headhuntFee,
+      fame: state.fame + HEADHUNT_FAME_GAIN,
+      recruitedIds: [...state.recruitedIds, candidate.id],
+      lastHeadhuntRejection: null,
+      pendingHeadhuntJoin: {
+        candidateId: candidate.id,
+        name: candidate.name,
+        title: candidate.title,
+        role: candidate.role,
+        skill: candidate.skill,
+        speed: candidate.speed,
+        salary: candidate.salary,
+        headhuntFee: candidate.headhuntFee,
+        businessName: active.name,
+        appearance: candidate.appearance,
+        headline: candidate.joinHeadline,
+        speech: candidate.joinSpeech,
+        fameGain: HEADHUNT_FAME_GAIN,
+      },
+      activeModal: 'headhunt_join',
+      recentLog: [
+        `【ヘッドハンティング成功！】伝説級人材・${candidate.name}（${candidate.title}）が${active.name}へ入社！（契約費${candidate.headhuntFee}万・月給${candidate.salary}万・知名度+${HEADHUNT_FAME_GAIN}）`,
+        ...state.recentLog.slice(0, 14),
+      ],
+    },
+    (biz) => ({
+      ...biz,
+      members: [...biz.members, newMember],
+    }),
+  );
+
+  nextState = applyFameUnlocks(nextState);
+  nextState = evaluateStageAndAchievements(nextState);
+  return nextState;
 }
 
 export function giveMemberRest(state: GameState, memberId: string): GameState {

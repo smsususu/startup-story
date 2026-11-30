@@ -7,6 +7,7 @@ import {
   advanceWeek,
   applyOfflineTimeCompensation,
   appointDirector,
+  attemptHeadhuntCandidate,
   beginDevelopmentPhase,
   buildCarryOverAfterGameOver,
   calculateBusinessSalePrice,
@@ -20,6 +21,7 @@ import {
   completeProjectRelease,
   createInitialGameState,
   dismissDirector,
+  dismissHeadhuntRejection,
   dismissMigrationNotice,
   evaluateIpoReview,
   evaluateStageAndAchievements,
@@ -69,6 +71,11 @@ import {
   getAcquisitionPrice,
   getIntegrationStatus,
 } from './acquisition';
+import {
+  LEGENDARY_CANDIDATES,
+  evaluateHeadhuntCandidates,
+  isLegendaryCandidateUnlocked,
+} from './headhunting';
 import {
   DIRECTOR_MATURITY_MIN_MONTHS,
   getDirectorCandidates,
@@ -3383,6 +3390,197 @@ test('M&A 5: Legacy pre-M&A saves migrate without demotion, populate Year 3+ mar
     );
   }
 });
+
+test('Headhunt 1: Legendary candidates stay hidden initially, unlock deterministically by milestones, and never appear in normal candidate pool', () => {
+  const fresh = createInitialGameState('media', 'ヘッドハント検証社', 'ミナト', null, true);
+  assert.equal(LEGENDARY_CANDIDATES.length, 4, 'Should define 4 legendary candidates');
+
+  // 1. None unlocked on fresh startup; none present in normal candidate pool
+  const initialStatuses = evaluateHeadhuntCandidates(fresh, fresh.members.length, 4);
+  assert.ok(
+    initialStatuses.every((s) => !s.unlocked),
+    'All legendary candidates must start locked before milestones are reached',
+  );
+  const normalIds = new Set(getAvailableCandidates({ ...fresh, month: 60 }).map((c) => c.id));
+  for (const leg of LEGENDARY_CANDIDATES) {
+    assert.equal(normalIds.has(leg.id), false, `Legendary ${leg.id} must NEVER appear in normal pool`);
+  }
+
+  // 2. Kurokawa (CTO) unlocks deterministically at totalRevenueAccum >= 3000
+  const kurokawa = LEGENDARY_CANDIDATES.find((c) => c.id === 'lh_kurokawa')!;
+  assert.equal(isLegendaryCandidateUnlocked(kurokawa, { ...fresh, totalRevenueAccum: 2999 }), false);
+  assert.equal(isLegendaryCandidateUnlocked(kurokawa, { ...fresh, totalRevenueAccum: 3000 }), true);
+
+  // 3. Shiratori (Marketer) unlocks deterministically at fame >= 220 (or brand A/S)
+  const shiratori = LEGENDARY_CANDIDATES.find((c) => c.id === 'lh_shiratori')!;
+  assert.equal(isLegendaryCandidateUnlocked(shiratori, { ...fresh, fame: 100 }), false);
+  assert.equal(isLegendaryCandidateUnlocked(shiratori, { ...fresh, fame: 220 }), true);
+
+  // 4. Mido (CFO) unlocks deterministically at 2+ businesses
+  const mido = LEGENDARY_CANDIDATES.find((c) => c.id === 'lh_mido')!;
+  assert.equal(isLegendaryCandidateUnlocked(mido, fresh), false);
+  const twoBiz = launchNewBusiness({ ...fresh, month: 49, cash: 5000 }, 'saas');
+  assert.equal(isLegendaryCandidateUnlocked(mido, twoBiz), true);
+
+  // 5. Amano (PM) unlocks deterministically at (totalRevenueAccum >= 8000 & brand A+) or 3+ businesses
+  const amano = LEGENDARY_CANDIDATES.find((c) => c.id === 'lh_amano')!;
+  assert.equal(isLegendaryCandidateUnlocked(amano, twoBiz), false);
+  const threeBiz = launchNewBusiness({ ...twoBiz, month: 73, cash: 6000 }, 'food');
+  assert.equal(isLegendaryCandidateUnlocked(amano, threeBiz), true);
+});
+
+test('Headhunt 2: Paying fee hires legendary talent with above-cap stats, zero onboarding, unique speech bubbles, joining modal, and allows Business Director appointment', () => {
+  const base = createInitialGameState('media', '伝説採用社', 'レン', null, true);
+  const ready = syncActiveBusinessMirrors({
+    ...base,
+    month: 30,
+    cash: 2500,
+    totalRevenueAccum: 3500,
+    businesses: [
+      {
+        ...base.businesses[0],
+        officeLevel: 2,
+        reputation: 4.1,
+        customers: 4000,
+        lastMonthRevenue: 1200,
+        products: [
+          {
+            id: 'prod_hh_1',
+            name: '主力メディア',
+            axisAId: 'tech',
+            axisBId: 'biz',
+            axisALabel: 'テック',
+            axisBLabel: 'ビジネス層',
+            synergy: 'good',
+            quality: 75,
+            appeal: 75,
+            rating: 4.2,
+            newCustomers: 300,
+            initialRevenue: 150,
+            totalRevenue: 150,
+            releaseMonth: 12,
+            wasTrend: false,
+            wasBuzz: false,
+            wasControversy: false,
+            reviews: [],
+          },
+        ],
+      },
+    ],
+  });
+
+  const kurokawa = LEGENDARY_CANDIDATES.find((c) => c.id === 'lh_kurokawa')!;
+  const afterHire = attemptHeadhuntCandidate(ready, kurokawa.id);
+
+  assert.equal(afterHire.cash, 2500 - kurokawa.headhuntFee, 'Must deduct exact headhuntFee');
+  assert.equal(afterHire.activeModal, 'headhunt_join', 'Must open headhunt joining event modal');
+  assert.equal(afterHire.pendingHeadhuntJoin?.candidateId, kurokawa.id);
+  assert.equal(afterHire.fame, ready.fame + 25, 'Joining legendary talent must grant fame boost');
+  assert.ok(afterHire.recruitedIds.includes(kurokawa.id));
+
+  const hiredMember = afterHire.businesses[0].members.find((m) => m.id === kurokawa.id);
+  assert.ok(hiredMember, 'Legendary candidate must be added to active business members');
+  assert.equal(hiredMember!.isLegendary, true);
+  assert.equal(hiredMember!.legendaryTitle, kurokawa.title);
+  assert.ok(hiredMember!.skill > 85, 'Legendary skill must exceed normal recruitment cap (85)');
+  assert.ok(hiredMember!.speed > 76, 'Legendary speed must exceed normal recruitment cap (76)');
+  assert.equal(hiredMember!.onboardingMonthsLeft, 0, 'Legendary talent must be 100% ready immediately');
+  assert.ok(
+    Array.isArray(hiredMember!.customSpeechBubbles) && hiredMember!.customSpeechBubbles.length >= 3,
+    'Legendary talent must have custom speech bubbles',
+  );
+
+  // Closing headhunt_join modal clears pendingHeadhuntJoin cleanly
+  const afterClose = closeCurrentModal(afterHire);
+  assert.equal(afterClose.activeModal, null);
+  assert.equal(afterClose.pendingHeadhuntJoin, null);
+
+  // Appointing legendary talent as Business Director succeeds cleanly
+  const appointed = appointDirector(afterClose, afterClose.businesses[0].id, kurokawa.id, 'balanced', 200);
+  assert.equal(
+    appointed.businesses[0].director?.memberId,
+    kurokawa.id,
+    'Legendary member must be appointable as Business Director',
+  );
+});
+
+test('Headhunt 3: Low reputation causes legendary candidate to decline with zero cash spent, and retrying after raising reputation succeeds', () => {
+  const base = createInitialGameState('media', '評判不足社', 'カエデ', null, true);
+  const lowRepState = syncActiveBusinessMirrors({
+    ...base,
+    month: 26,
+    cash: 2500,
+    totalRevenueAccum: 4000,
+    businesses: [
+      {
+        ...base.businesses[0],
+        reputation: 3.1, // below Kurokawa's 3.6 minimum
+      },
+    ],
+  });
+
+  const kurokawa = LEGENDARY_CANDIDATES.find((c) => c.id === 'lh_kurokawa')!;
+  const declined = attemptHeadhuntCandidate(lowRepState, kurokawa.id);
+
+  assert.equal(declined.cash, 2500, 'Declined headhunt offer must NOT deduct any cash');
+  assert.equal(declined.members.length, lowRepState.members.length, 'Declined offer must NOT add member');
+  assert.equal(declined.recruitedIds.includes(kurokawa.id), false);
+  assert.notEqual(declined.activeModal, 'headhunt_join');
+  assert.ok(declined.lastHeadhuntRejection, 'Must store rejection notice with character message');
+  assert.equal(declined.lastHeadhuntRejection!.candidateId, kurokawa.id);
+  assert.equal(declined.lastHeadhuntRejection!.requiredReputation, kurokawa.minReputation);
+  assert.ok(declined.lastHeadhuntRejection!.message.length > 10);
+
+  // Dismissing rejection notice works cleanly
+  const cleared = dismissHeadhuntRejection(declined);
+  assert.equal(cleared.lastHeadhuntRejection, null);
+
+  // Raising company reputation to >= 3.6 allows retry and succeeds
+  const improved = syncActiveBusinessMirrors({
+    ...cleared,
+    businesses: [{ ...cleared.businesses[0], reputation: 3.8 }],
+  });
+  const retried = attemptHeadhuntCandidate(improved, kurokawa.id);
+  assert.equal(retried.activeModal, 'headhunt_join', 'Retry after raising reputation must succeed');
+  assert.equal(retried.cash, 2500 - kurokawa.headhuntFee);
+  assert.ok(retried.members.some((m) => m.id === kurokawa.id && m.isLegendary));
+});
+
+test('Headhunt 4: Legacy pre-headhunt saves resume without demotion and export/import preserves legendary member traits across reloads', () => {
+  const base = createInitialGameState('saas', '旧セーブ伝説互換社', 'アオイ', null, true);
+  const legacyRaw = {
+    ...base,
+    month: 40,
+    cash: 5000,
+    totalRevenueAccum: 5000,
+    businesses: [{ ...base.businesses[0], reputation: 4.2, officeLevel: 2 as const }],
+  } as Partial<typeof base>;
+  delete legacyRaw.pendingHeadhuntJoin;
+  delete legacyRaw.lastHeadhuntRejection;
+
+  const migrated = migrateGameState(legacyRaw);
+  assert.equal(migrated.month, 40);
+  assert.equal(migrated.companyType, 'saas');
+  assert.equal(migrated.pendingHeadhuntJoin, null);
+  assert.equal(migrated.lastHeadhuntRejection, null);
+
+  // Headhunt Kurokawa and round-trip via exportSaveString -> importSaveString
+  const hired = closeCurrentModal(attemptHeadhuntCandidate(migrated, 'lh_kurokawa'));
+  const exported = exportSaveString(hired);
+  const imported = importSaveString(exported);
+  assert.equal(imported.ok, true);
+  if (imported.ok) {
+    const member = imported.state.businesses[0].members.find((m) => m.id === 'lh_kurokawa');
+    assert.ok(member, 'Legendary member must survive save export/import');
+    assert.equal(member!.isLegendary, true);
+    assert.equal(member!.legendaryTitle, '元メガテック伝説CTO');
+    assert.ok(
+      Array.isArray(member!.customSpeechBubbles) && member!.customSpeechBubbles.length >= 3,
+      'Custom speech bubbles must survive save export/import',
+    );
+  }
+});
+
 
 
 

@@ -52,6 +52,16 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           </p>
         </div>
 
+        <div
+          data-testid="help-headhunt-card"
+          className="p-2.5 bg-amber-50 border border-amber-500 rounded-lg text-[12px] text-amber-950 leading-relaxed"
+        >
+          <div className="font-extrabold mb-0.5">ヘッドハンティング（伝説級人材）</div>
+          <p>
+            累計売上・ブランド格付・多角化などの条件を達成すると、「採用」画面の噂シルエットから<strong>伝説級人材（全4名）</strong>が解禁されます。高額の契約費・月給が必要ですが、通常採用の上限を超える即戦力100%で入社し、事業部長への任命も可能です。ただし<strong>全社評判が低い場合はオファーを断られる</strong>ため、評判を高めて再挑戦しましょう（必須ではなく、通常採用のみでもIPO審査通過は可能です）。
+          </p>
+        </div>
+
         <div className="flex flex-col gap-1.5">
           {HOW_TO_PLAY_SECTIONS.map((sec) => (
             <div key={sec.title} className="p-2.5 bg-white border border-stone-300 rounded-lg">
