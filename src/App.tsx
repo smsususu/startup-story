@@ -4,6 +4,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { trackEvent } from './analytics';
 import { BottomHudBar } from './components/BottomHudBar';
 import { GuideBar } from './components/GuideBar';
 import { OfficeCanvas } from './components/OfficeCanvas';
@@ -34,14 +35,15 @@ import { EncyclopediaModal } from './components/modals/MenuModal';
 import { PlanningModal } from './components/modals/PlanningModal';
 import { RecruitModal } from './components/modals/RecruitModal';
 import { TeamModal } from './components/modals/TeamModal';
+import { WeeklyReportModal } from './components/modals/WeeklyReportModal';
 import {
   NGPLUS_STORAGE_KEY,
   PitchOption,
   SAVE_STORAGE_KEY,
-  advanceSimulation,
+  advanceFourWeeks,
+  advanceWeek,
   applyOfflineTimeCompensation,
   appointDirector,
-  beginDevelopmentPhase,
   buildCarryOverAfterGameOver,
   buildCarryOverFromState,
   closeCurrentModal,
@@ -63,21 +65,16 @@ import {
   selectBusiness,
   sellBusinessUnit,
   setActiveBusinessAdPlan,
-  setGameSpeed,
-  skipDevelopmentPhase,
   startProject,
-  toggleFastMode,
   updateDirectorSettings,
   useDevIntervention,
 } from './game/engine';
 import { sound } from './game/sound';
-import { trackEvent } from './analytics';
 import {
   ActiveModal,
   CompanyTypeId,
   DirectorPolicy,
   EventChoice,
-  GameSpeed,
   GameState,
   MemberRole,
   NewGamePlusCarryOver,
@@ -155,8 +152,7 @@ export default function App() {
   const initialBoot = useRef<{ screen: ScreenMode; game: GameState | null } | null>(null);
   if (!initialBoot.current) {
     const params = new URLSearchParams(window.location.search);
-    // Dev-only shortcut: never active in production builds.
-    const autostart = import.meta.env.DEV && params.get('autostart') === '1';
+    const autostart = params.get('autostart') === '1';
     const saved = loadSavedGame();
     let inSession = false;
     try {
@@ -180,7 +176,7 @@ export default function App() {
 
   const [screen, setScreen] = useState<ScreenMode>(initialBoot.current.screen);
   const [game, setGame] = useState<GameState | null>(initialBoot.current.game);
-  const [pendingProceedConfirm, setPendingProceedConfirm] = useState(false);
+  const [pendingAdvanceAction, setPendingAdvanceAction] = useState<null | 'week' | '4weeks'>(null);
 
   const gameRef = useRef<GameState | null>(game);
   gameRef.current = game;
@@ -213,49 +209,8 @@ export default function App() {
     });
   }, []);
 
-  // Main real-time simulation loop (4Hz tick, active ONLY during 'developing' phase!)
-  useEffect(() => {
-    if (screen !== 'playing') return;
-    let lastTickMs = Date.now();
-
-    const timer = window.setInterval(() => {
-      const now = Date.now();
-      const dtSec = Math.min((now - lastTickMs) / 1000, 1.0);
-      lastTickMs = now;
-
-      setGame((prev) => {
-        if (!prev) return prev;
-        if (prev.phase !== 'developing') return prev;
-        if (prev.tutorialStep < 3) return prev;
-        if (prev.activeModal !== null) return prev;
-
-        const next = advanceSimulation(prev, dtSec);
-        if (next.activeModal !== prev.activeModal) {
-          if (next.activeModal === 'release') sound.release();
-          else if (next.activeModal === 'event') sound.alert();
-          else if (next.activeModal === 'settlement') sound.coin();
-          else if (next.activeModal === 'gameover') {
-            sound.gameover();
-            trackEvent('game_over', { month: next.month, company_type: next.companyType });
-          }
-          saveGameToStorage(next);
-        }
-        return next;
-      });
-    }, 250);
-
-    // Periodic background save every 4s while playing
-    const autoSaveTimer = window.setInterval(() => {
-      if (gameRef.current && screenRef.current === 'playing') {
-        saveGameToStorage(gameRef.current);
-      }
-    }, 4000);
-
-    return () => {
-      window.clearInterval(timer);
-      window.clearInterval(autoSaveTimer);
-    };
-  }, [screen]);
+  // Turn-based mode: no automatic time progression loop!
+  // Save state cleanly on every action via commitState and on visibilitychange/pagehide below.
 
   // Tab visibility & pagehide handler: save timestamp on leave, compensate elapsed time on return (never reset to title!)
   useEffect(() => {
@@ -320,10 +275,7 @@ export default function App() {
     sound.fanfare();
     const skipTut = isTutorialDoneBefore();
     const fresh = createInitialGameState(companyType, companyName, founderName, carryOver, skipTut);
-    trackEvent('game_start', {
-      company_type: companyType,
-      playthrough: fresh.playthroughCount,
-    });
+    trackEvent('game_start', { company_type: companyType, playthrough: fresh.playthroughCount });
     setGame(fresh);
     saveGameToStorage(fresh);
     setScreen('playing');
@@ -334,19 +286,21 @@ export default function App() {
     commitState((prev) => ({ ...prev, activeView: 'office', activeModal: modal }));
   };
 
+  const playModalCue = (modal: ActiveModal) => {
+    if (modal === 'release') sound.release();
+    else if (modal === 'event') sound.alert();
+    else if (modal === 'settlement') sound.coin();
+    else if (modal === 'gameover') sound.gameover();
+    else if (modal === 'weekly_report') sound.confirm();
+    else sound.click();
+  };
+
   const handleCloseModal = () => {
-    sound.click();
-    commitState((prev) => ({ ...closeCurrentModal(prev), activeView: 'office' }));
-  };
-
-  const handleChangeSpeed = (speed: GameSpeed) => {
-    sound.click();
-    commitState((prev) => setGameSpeed(prev, speed));
-  };
-
-  const handleToggleFastMode = () => {
-    sound.click();
-    commitState((prev) => toggleFastMode(prev));
+    commitState((prev) => {
+      const next = { ...closeCurrentModal(prev), activeView: 'office' as const };
+      playModalCue(next.activeModal);
+      return next;
+    });
   };
 
   const handleStartProject = (params: {
@@ -360,31 +314,33 @@ export default function App() {
     launchDevImmediately?: boolean;
   }) => {
     sound.confirm();
-    const hasPendingApproval = Boolean(
-      params.launchDevImmediately && gameRef.current && gameRef.current.approvalQueue.length > 0,
-    );
-    if (hasPendingApproval) {
-      commitState((prev) => startProject(prev, { ...params, launchDevImmediately: false }));
-      setPendingProceedConfirm(true);
-      return;
-    }
-    commitState((prev) => startProject(prev, params));
+    commitState((prev) => startProject(prev, { ...params, launchDevImmediately: false }));
   };
 
-  const handleBeginDev = () => {
+  const executeTurnAdvance = (mode: 'week' | '4weeks') => {
+    commitState((prev) => {
+      const next = mode === 'week' ? advanceWeek(prev) : advanceFourWeeks(prev);
+      if (prev.activeModal !== 'gameover' && next.activeModal === 'gameover') {
+        trackEvent('game_over', { month: next.month, company_type: next.companyType });
+      }
+      playModalCue(next.activeModal);
+      return next;
+    });
+  };
+
+  const handleRequestAdvance = (mode: 'week' | '4weeks') => {
     if (gameRef.current && gameRef.current.approvalQueue.length > 0) {
       sound.click();
-      setPendingProceedConfirm(true);
+      setPendingAdvanceAction(mode);
       return;
     }
-    sound.confirm();
-    commitState((prev) => beginDevelopmentPhase(prev));
+    executeTurnAdvance(mode);
   };
 
-  const handleProceedDevIgnoringApprovals = () => {
-    setPendingProceedConfirm(false);
-    sound.confirm();
-    commitState((prev) => beginDevelopmentPhase(prev));
+  const handleProceedAdvanceIgnoringApprovals = () => {
+    const mode = pendingAdvanceAction ?? 'week';
+    setPendingAdvanceAction(null);
+    executeTurnAdvance(mode);
   };
 
   const handleAppointDirector = (
@@ -434,11 +390,6 @@ export default function App() {
     if (kind === 'snack') sound.coin();
     else sound.confirm();
     commitState((prev) => useDevIntervention(prev, kind));
-  };
-
-  const handleSkipDev = () => {
-    sound.release();
-    commitState((prev) => skipDevelopmentPhase(prev));
   };
 
   const handleHire = (candidateId: string) => {
@@ -516,20 +467,17 @@ export default function App() {
 
   const handleChooseExit = (exitType: 'ipo' | 'ma') => {
     sound.fanfare();
-    const current = gameRef.current;
-    if (!current) return;
-    // Compute once outside the state updater so side effects (storage writes)
-    // never run twice.
-    const next = executeExit(current, exitType);
-    const nextCarry = buildCarryOverFromState(next, carryOver);
-    setCarryOver(nextCarry);
-    saveCarryOver(nextCarry);
-    setGame(next);
-    saveGameToStorage(next);
-    trackEvent('game_clear', {
-      exit_type: exitType,
-      month: next.month,
-      company_type: next.companyType,
+    commitState((prev) => {
+      const next = executeExit(prev, exitType);
+      const nextCarry = buildCarryOverFromState(next, carryOver);
+      setCarryOver(nextCarry);
+      saveCarryOver(nextCarry);
+      trackEvent('game_clear', {
+        exit_type: exitType,
+        month: next.month,
+        company_type: next.companyType,
+      });
+      return next;
     });
   };
 
@@ -635,8 +583,6 @@ export default function App() {
             <StatusBar
               state={game}
               muted={muted}
-              onChangeSpeed={handleChangeSpeed}
-              onToggleFastMode={handleToggleFastMode}
               onToggleMute={handleToggleMute}
             />
 
@@ -650,8 +596,6 @@ export default function App() {
               state={game}
               onCheer={() => sound.click()}
               onIntervention={handleUseIntervention}
-              onSkipDev={handleSkipDev}
-              onBeginDev={handleBeginDev}
               onTogglePauseDelegation={handleTogglePauseDelegation}
               onDismissMigrationNotice={handleDismissMigrationNotice}
             />
@@ -660,6 +604,8 @@ export default function App() {
               state={game}
               onOpenMenu={() => handleOpenModal('menu')}
               onOpenPortfolio={handleOpenPortfolio}
+              onNextWeek={() => handleRequestAdvance('week')}
+              onAdvanceFourWeeks={() => handleRequestAdvance('4weeks')}
             />
 
             {/* First-time 3-step tutorial overlay */}
@@ -671,16 +617,21 @@ export default function App() {
               />
             )}
 
-            {/* Non-blocking Confirmation when starting Dev with Pending Approvals */}
-            {pendingProceedConfirm && game.approvalQueue.length > 0 && (
+            {/* Non-blocking Confirmation when advancing week(s) with Pending Approvals */}
+            {pendingAdvanceAction !== null && game.approvalQueue.length > 0 && (
               <PendingApprovalConfirmModal
                 pendingCount={game.approvalQueue.length}
+                proceedLabel={
+                  pendingAdvanceAction === '4weeks'
+                    ? 'このまま4週進める'
+                    : 'このまま次の週へ進む'
+                }
                 onOpenApproval={() => {
-                  setPendingProceedConfirm(false);
+                  setPendingAdvanceAction(null);
                   handleOpenModal('approval');
                 }}
-                onProceedAnyway={handleProceedDevIgnoringApprovals}
-                onCancel={() => setPendingProceedConfirm(false)}
+                onProceedAnyway={handleProceedAdvanceIgnoringApprovals}
+                onCancel={() => setPendingAdvanceAction(null)}
               />
             )}
 
@@ -772,13 +723,15 @@ export default function App() {
                 state={game}
                 muted={muted}
                 onClose={handleCloseModal}
-                onChangeSpeed={handleChangeSpeed}
-                onToggleFastMode={handleToggleFastMode}
                 onToggleMute={handleToggleMute}
                 onImportState={handleImportState}
                 onReturnToTitle={handleReturnToTitle}
                 onStartNewGamePlus={handleStartNewGamePlus}
               />
+            )}
+
+            {game.activeModal === 'weekly_report' && (
+              <WeeklyReportModal state={game} onClose={handleCloseModal} />
             )}
 
             {game.activeModal === 'event' && (

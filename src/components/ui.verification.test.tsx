@@ -4,6 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BottomHudBar } from './BottomHudBar';
 import { GuideBar } from './GuideBar';
+import { StatusBar } from './StatusBar';
 import { MenuHubModal } from './modals/MenuHubModal';
 import {
   AnnualUnlockModal,
@@ -11,11 +12,13 @@ import {
   IpoReviewModal,
   MonthlySettlementModal,
 } from './modals/EventAndResultModals';
+import { WeeklyReportModal } from './modals/WeeklyReportModal';
 import { ManagementModal } from './modals/ManagementModal';
 import { ApprovalQueueModal } from './modals/ApprovalQueueModal';
 import { FinanceModal } from './modals/FinanceModal';
 import { PortfolioView } from './PortfolioView';
 import {
+  advanceWeek,
   appointDirector,
   beginDevelopmentPhase,
   closeCurrentModal,
@@ -30,7 +33,7 @@ import {
   processMonthlySettlement,
   requestBankLoanApproval,
   resolveApprovalItem,
-  skipDevelopmentPhase,
+  startProject,
   syncActiveBusinessMirrors,
 } from '../game/engine';
 import { ApprovalQueueItem, GameState } from '../game/types';
@@ -291,13 +294,13 @@ test('UI Verification 4: MonthlySettlementModal displays Director actions and bu
   });
   state = appointDirector(state, state.businesses[0].id, emp.id, 'balanced', 100);
 
-  // Move to next month -> auto-dev -> complete & settle
+  // Move to next month -> auto-dev -> complete 4 weeks & settle
   const nextMonth = closeCurrentModal(processMonthlySettlement(state, () => 0.9));
-  const started = beginDevelopmentPhase(nextMonth, () => 0.25);
-  const afterSkip = skipDevelopmentPhase(started, () => 0.5);
-  const settled = afterSkip.pendingSettlement
-    ? afterSkip
-    : processMonthlySettlement(afterSkip, () => 0.9);
+  let cur = beginDevelopmentPhase(nextMonth, () => 0.25);
+  for (let w = 0; w < 4 && cur.month === nextMonth.month; w++) {
+    cur = advanceWeek(cur, () => 0.9);
+  }
+  const settled = cur.pendingSettlement ? cur : processMonthlySettlement(cur, () => 0.9);
   const report = settled.pendingSettlement?.directorReports?.[0];
   assert.ok(report, 'Settled state must contain a Director Monthly Report');
 
@@ -561,7 +564,7 @@ test('UI Verification 7: IpoReviewModal renders both Approved (Owner & Board-led
   assert.ok(failHtml.includes('-12点'), 'Failed IPO modal must display -12点 penalty for equity < 34%');
   assert.ok(failHtml.includes('IPO基準未達'), 'Failed IPO modal must show IPO基準未達 state');
   assert.ok(
-    failHtml.includes('継続経営する（11年目以降へ・高速モード解禁）'),
+    failHtml.includes('継続経営する（11年目以降へ）'),
     'Failed IPO modal must render endless continuation button',
   );
 });
@@ -647,5 +650,64 @@ test('UI Verification 8: GameOverModal renders 黒字倒産 notice with positive
     'GameOverModal must display the positive monthly operating profit',
   );
 });
+
+test('UI Verification 9: Turn-based StatusBar (week display, no speed toggles), BottomHudBar (Menu + Next Week + 4 Weeks), and WeeklyReportModal render accurately', () => {
+  let state = createInitialGameState('saas', 'ターンUI検証社', 'ミナト', null, true);
+  state = startProject(state, {
+    slotIndex: 0,
+    name: '週次クラウド',
+    axisAId: 'task',
+    axisBId: 'smb',
+    assignedIds: { maker: 'founder' },
+  });
+
+  // 1. StatusBar shows Year/Month/Week & Decision Phase with ZERO realtime speed buttons (1x/2x/4x/高速)
+  const statusHtml = renderToStaticMarkup(
+    React.createElement(StatusBar, {
+      state,
+      muted: false,
+      onToggleMute: noop,
+    }),
+  );
+  const statusPlain = statusHtml.replace(/<!-- -->/g, '');
+  assert.ok(statusPlain.includes('data-testid="date-week-readout"'), 'StatusBar must render date-week readout');
+  assert.ok(statusPlain.includes('1年1月') && statusPlain.includes('第1週'), 'StatusBar must render Year/Month/Week');
+  assert.ok(statusPlain.includes('判断フェーズ'), 'StatusBar must indicate Decision Phase');
+  assert.equal(statusPlain.includes('2x'), false, 'StatusBar must NOT render speed buttons');
+  assert.equal(statusPlain.includes('4x'), false, 'StatusBar must NOT render speed buttons');
+
+  // 2. BottomHudBar renders Menu + Next Week + 4 Weeks buttons alongside active business summary
+  const hudHtml = renderToStaticMarkup(
+    React.createElement(BottomHudBar, {
+      state,
+      onOpenMenu: noop,
+      onOpenPortfolio: noop,
+      onNextWeek: noop,
+      onAdvanceFourWeeks: noop,
+    }),
+  );
+  assert.ok(hudHtml.includes('data-testid="open-menu-btn"'));
+  assert.ok(hudHtml.includes('data-testid="next-week-btn"'));
+  assert.ok(hudHtml.includes('次の週へ'));
+  assert.ok(hudHtml.includes('data-testid="advance-4weeks-btn"'));
+  assert.ok(hudHtml.includes('4週'));
+
+  // 3. WeeklyReportModal renders revenue, customer delta, project progress, and close CTA
+  const afterW1 = advanceWeek(state, () => 0.99);
+  assert.equal(afterW1.activeModal, 'weekly_report');
+  const reportHtml = renderToStaticMarkup(
+    React.createElement(WeeklyReportModal, {
+      state: afterW1,
+      onClose: noop,
+    }),
+  );
+  assert.ok(reportHtml.includes('data-testid="weekly-report-modal"'));
+  assert.ok(reportHtml.includes('1年1月 第1週の結果'));
+  assert.ok(reportHtml.includes('週次レポート'));
+  assert.ok(reportHtml.includes('週次クラウド'));
+  assert.ok(reportHtml.includes('data-testid="weekly-progress-section"'));
+  assert.ok(reportHtml.includes('data-testid="weekly-report-close-btn"'));
+});
+
 
 

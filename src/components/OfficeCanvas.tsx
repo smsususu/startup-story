@@ -8,10 +8,7 @@ import {
   isBusinessDelegatedActive,
 } from '../game/directors';
 import {
-  canStartDevelopmentPhase,
   getActiveBusiness,
-  getDevPhaseDurationSec,
-  hasAnyActiveDelegatedBusiness,
 } from '../game/engine';
 import {
   CharPose,
@@ -26,8 +23,6 @@ interface OfficeCanvasProps {
   state: GameState;
   onCheer?: () => void;
   onIntervention?: (kind: 'snack' | 'bugfix') => void;
-  onSkipDev?: () => void;
-  onBeginDev?: () => void;
   onTogglePauseDelegation?: (businessId: string, paused: boolean) => void;
   onDismissMigrationNotice?: () => void;
   demoMode?: boolean;
@@ -132,8 +127,6 @@ export function OfficeCanvas({
   state,
   onCheer,
   onIntervention,
-  onSkipDev,
-  onBeginDev,
   onTogglePauseDelegation,
   onDismissMigrationNotice,
   demoMode = false,
@@ -152,12 +145,12 @@ export function OfficeCanvas({
 
   stateRef.current = state;
 
-  // Trigger speech bubbles promptly after entering developing phase or switching business
+  // Trigger speech bubbles promptly when switching business, queuing a project, or advancing week
   useEffect(() => {
-    if (state.phase === 'developing') {
+    if (state.activeProjects.length > 0) {
       nextBubbleCooldownRef.current = 60;
     }
-  }, [state.phase, state.activeBusinessId]);
+  }, [state.activeProjects.length, state.activeBusinessId, state.week]);
 
   const spawnBurst = (lx: number, ly: number, color: string) => {
     const pool = particlesRef.current;
@@ -304,22 +297,20 @@ export function OfficeCanvas({
       const tick = tickRef.current;
 
       const cur = stateRef.current;
-      const isDeveloping = cur.phase === 'developing';
+      const isWorkingProjects = cur.activeProjects.length > 0;
       const logicalH = logicalHRef.current;
       const allSlots = getAllDeskSlots(cur.officeLevel, logicalH);
       // Scale visible desks dynamically with headcount so hiring visibly grows the office!
       const visibleDeskCount = Math.min(allSlots.length, Math.max(1, cur.members.length));
       const desks = allSlots.slice(0, visibleDeskCount);
 
-      syncActors(cur.members, desks, cur.activeProjects, isDeveloping, logicalH);
+      syncActors(cur.members, desks, cur.activeProjects, isWorkingProjects, logicalH);
 
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, LOGICAL_W, logicalH);
 
-      const devDurationSec = getDevPhaseDurationSec(cur);
-      const monthRatio = isDeveloping
-        ? Math.min(1, cur.monthElapsedSec / devDurationSec)
-        : 0.18;
+      const curWeek = cur.week ?? 1;
+      const monthRatio = Math.min(0.95, Math.max(0.12, (curWeek - 0.5) / 4));
 
       drawOfficeBackdrop(
         ctx,
@@ -332,7 +323,7 @@ export function OfficeCanvas({
         cur.businesses.length,
       );
 
-      const isAnyWorking = (isDeveloping && cur.activeProjects.length > 0) || demoMode;
+      const isAnyWorking = isWorkingProjects || demoMode;
 
       // Update actors
       const actors = Array.from(actorsRef.current.values());
@@ -341,7 +332,7 @@ export function OfficeCanvas({
       for (const actor of actors) {
         const member = cur.members.find((m) => m.id === actor.id);
         if (!member) continue;
-        const speedScale = isDeveloping ? (cur.speed === 4 ? 1.6 : cur.speed === 2 ? 1.25 : 1) : 0.7;
+        const speedScale = isWorkingProjects ? 1.0 : 0.72;
         actor.waitTimer -= dt * 60 * speedScale;
 
         const dx = actor.targetX - actor.x;
@@ -349,7 +340,7 @@ export function OfficeCanvas({
         const dist = Math.hypot(dx, dy);
 
         if (dist > 1.5) {
-          const moveSpd = (0.5 + (isDeveloping ? (cur.speed - 1) * 0.14 : 0)) * dt * 60;
+          const moveSpd = 0.52 * dt * 60;
           actor.x += (dx / dist) * Math.min(moveSpd, dist);
           actor.y += (dy / dist) * Math.min(moveSpd, dist);
           actor.facingLeft = dx < -0.5;
@@ -361,7 +352,7 @@ export function OfficeCanvas({
           const atDesk = desk && Math.hypot(actor.x - (desk.x + 2), actor.y - (desk.y - 10)) < 5;
           if (member.restingMonths > 0) {
             actor.pose = 'rest';
-          } else if (atDesk && (isAnyWorking || !isDeveloping)) {
+          } else if (atDesk && (isAnyWorking || !isWorkingProjects)) {
             actor.pose = isAnyWorking ? 'work' : 'idle';
             actor.facingLeft = false;
             if (isAnyWorking && Math.random() < 0.025) {
@@ -412,7 +403,7 @@ export function OfficeCanvas({
               const isDanger = !member.isFounder && member.loyalty <= 40;
               let lines: string[];
               let dangerFlag = isDanger;
-              if (isDelegated && isDirectorSpeaker && (isDeveloping || Math.random() < 0.65)) {
+              if (isDelegated && isDirectorSpeaker && (isWorkingProjects || Math.random() < 0.65)) {
                 if (member.loyalty <= 45) {
                   lines = DIRECTOR_SPEECH_BUBBLES.lowLoyalty;
                   dangerFlag = true;
@@ -424,7 +415,7 @@ export function OfficeCanvas({
               } else if (isDanger) {
                 lines = bubblePool.dissatisfied;
                 dangerFlag = true;
-              } else if (isDeveloping) {
+              } else if (isWorkingProjects) {
                 if (isDelegated && Math.random() < 0.35) {
                   lines = DIRECTOR_SPEECH_BUBBLES[curBiz.directorPolicy];
                 } else if (member.fatigue >= 60) {
@@ -445,9 +436,9 @@ export function OfficeCanvas({
               speaker.bubbleDanger = dangerFlag;
             }
           }
-          nextBubbleCooldownRef.current = isDeveloping
-            ? 170 + Math.random() * 110
-            : 260 + Math.random() * 140;
+          nextBubbleCooldownRef.current = isWorkingProjects
+            ? 175 + Math.random() * 110
+            : 255 + Math.random() * 140;
         }
       }
 
@@ -558,13 +549,14 @@ export function OfficeCanvas({
   };
 
   const activeBiz = getActiveBusiness(state);
-  const isDeveloping = state.phase === 'developing';
-  const devDuration = getDevPhaseDurationSec(state);
+  const hasQueuedProjects = state.businesses.some((b) => b.activeProjects.length > 0);
+  const leadProject = activeBiz.activeProjects[0] ?? null;
   const canSnack = state.devInterventionsLeft > 0 && state.cash >= 15;
   const canBugfix = state.devInterventionsLeft > 0;
-  const canStartDev = canStartDevelopmentPhase(state);
-  const hasDelegated = hasAnyActiveDelegatedBusiness(state);
   const activeDirectorMember = getBusinessDirectorMember(activeBiz);
+  const barPct = leadProject
+    ? Math.min(100, Math.round(leadProject.progress))
+    : Math.min(100, ((state.week ?? 1) / 4) * 100);
 
   return (
     <div
@@ -683,79 +675,62 @@ export function OfficeCanvas({
           </div>
         )}
 
-        {/* Floating Action Controls (Start Dev / Active Dev Intervention) — Only visible when actionable */}
-        {!demoMode && canStartDev && (
+        {/* Floating Weekly Field Intervention Controls (1/week while any project is active) */}
+        {!demoMode && hasQueuedProjects && (
           <div className="absolute bottom-2 left-2 right-2 z-20 flex flex-col gap-1.5">
-            {isDeveloping ? (
-              <div
-                data-testid="dev-intervention-bar"
-                className="bg-[#fdfbf7]/95 border-2 border-[#1e1b18] rounded-lg px-2 py-1.5 shadow-[0_3px_0_#1e1b18] flex flex-col gap-1"
-              >
-                <div className="flex items-center justify-between text-[11px] font-extrabold text-[#1e1b18]">
-                  <span>
-                    現場介入 <span className="font-num text-blue-700">残{state.devInterventionsLeft}/2回</span>
-                  </span>
-                  <span
-                    className={`font-num ${
-                      state.bugRisk >= 0.3
-                        ? 'text-red-700'
-                        : state.bugRisk >= 0.18
-                          ? 'text-amber-800'
-                          : 'text-emerald-700'
-                    }`}
-                  >
-                    バグ事故率 {Math.round(state.bugRisk * 100)}%
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <button
-                    type="button"
-                    disabled={!canSnack}
-                    onClick={() => onIntervention?.('snack')}
-                    className="pixel-btn min-h-[32px] px-1 bg-amber-200 hover:bg-amber-300 text-[#1e1b18] rounded text-[11px] font-extrabold truncate"
-                  >
-                    差し入れ(-15万)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!canBugfix}
-                    onClick={() => onIntervention?.('bugfix')}
-                    className="pixel-btn min-h-[32px] px-1 bg-sky-200 hover:bg-sky-300 text-[#1e1b18] rounded text-[11px] font-extrabold truncate"
-                  >
-                    バグ即修正
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onSkipDev?.()}
-                    className="pixel-btn min-h-[32px] px-1 bg-[#1e1b18] hover:bg-stone-800 text-amber-300 rounded text-[11px] font-extrabold truncate"
-                  >
-                    スキップ
-                  </button>
-                </div>
+            <div
+              data-testid="dev-intervention-bar"
+              className="bg-[#fdfbf7]/95 border-2 border-[#1e1b18] rounded-lg px-2.5 py-1.5 shadow-[0_3px_0_#1e1b18] flex flex-col gap-1"
+            >
+              <div className="flex items-center justify-between text-[11px] font-extrabold text-[#1e1b18]">
+                <span>
+                  今週の現場介入{' '}
+                  <span className="font-num text-blue-700">残{state.devInterventionsLeft}/1回</span>
+                </span>
+                <span
+                  className={`font-num ${
+                    state.bugRisk >= 0.3
+                      ? 'text-red-700'
+                      : state.bugRisk >= 0.18
+                        ? 'text-amber-800'
+                        : 'text-emerald-700'
+                  }`}
+                >
+                  バグ事故率 {Math.round(state.bugRisk * 100)}%
+                </span>
               </div>
-            ) : (
-              <button
-                type="button"
-                data-testid="begin-dev-btn"
-                onClick={() => onBeginDev?.()}
-                className="pixel-btn w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[14px] font-extrabold"
-              >
-                {hasDelegated
-                  ? `委任事業を含めて開発スタート！（約${devDuration}秒）`
-                  : `開発スタート！（約${devDuration}秒）`}
-              </button>
-            )}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="intervention-snack-btn"
+                  disabled={!canSnack}
+                  onClick={() => onIntervention?.('snack')}
+                  className="pixel-btn min-h-[32px] px-2 bg-amber-200 hover:bg-amber-300 text-[#1e1b18] rounded text-[11px] font-extrabold truncate"
+                >
+                  差し入れ(-15万)
+                </button>
+                <button
+                  type="button"
+                  data-testid="intervention-bugfix-btn"
+                  disabled={!canBugfix}
+                  onClick={() => onIntervention?.('bugfix')}
+                  className="pixel-btn min-h-[32px] px-2 bg-sky-200 hover:bg-sky-300 text-[#1e1b18] rounded text-[11px] font-extrabold truncate"
+                >
+                  バグ即修正
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
 
-      {/* Ultra-thin Month Development Progress Line along bottom edge of office */}
+      {/* Ultra-thin Progress Line along bottom edge of office (project progress or week of month) */}
       {!demoMode && (
         <div className="h-1 w-full bg-[#1e1b18] shrink-0">
           <div
-            className={`h-full transition-all duration-200 ${isDeveloping ? 'bg-emerald-400' : 'bg-amber-400/40'}`}
+            className={`h-full transition-all duration-200 ${leadProject ? 'bg-emerald-400' : 'bg-amber-400/50'}`}
             style={{
-              width: `${isDeveloping ? Math.min(100, (state.monthElapsedSec / devDuration) * 100) : 0}%`,
+              width: `${barPct}%`,
             }}
           />
         </div>

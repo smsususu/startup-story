@@ -36,6 +36,7 @@ export type ActiveModal =
   | 'ipo_review'
   | 'exit_offer'
   | 'approval'
+  | 'weekly_report'
   | 'gameover';
 
 export type DirectorPolicy = 'conservative' | 'balanced' | 'aggressive';
@@ -360,6 +361,55 @@ export interface BusinessUnit {
   monthlyBudgetCap: number; // 万円/月 (部長の任意支出ハードキャップ)
   delegationPaused: boolean; // trueで一時的に手動操作へ切替
   lastDirectorReport: DirectorMonthlyReport | null;
+  // ターン制：当月の週次累計（月末決算で二重計上を防ぎつつ完全精算するための台帳）
+  weeklyAccruedRecurringRev?: number;
+  weeklyAccruedImmediateCash?: number;
+  weeklyAccruedNewAR?: number;
+  weeklyAccruedAdCost?: number;
+  weeklyAccruedCustomerDelta?: number;
+  directorAutoRanMonth?: number;
+}
+
+export interface WeeklyProjectProgressItem {
+  businessId: string;
+  businessName: string;
+  projectName: string;
+  prevProgress: number;
+  nextProgress: number;
+  deltaProgress: number;
+  completed: boolean;
+  isRenewal?: boolean;
+}
+
+export interface WeeklyBusinessLine {
+  businessId: string;
+  businessName: string;
+  businessType: CompanyTypeId;
+  weeklyRevenue: number;
+  weeklyAdCost: number;
+  customerDelta: number;
+  customersAfter: number;
+}
+
+export interface WeeklyReport {
+  month: number;
+  startWeek: 1 | 2 | 3 | 4;
+  endWeek: 1 | 2 | 3 | 4;
+  weeksAdvanced: number;
+  isMonthEnd: boolean;
+  stopReason?: string | null;
+  totalRevenue: number;
+  totalAdCost: number;
+  totalImmediateCashIn: number;
+  totalNewReceivable: number;
+  netCashDelta: number;
+  totalCustomerDelta: number;
+  businessLines: WeeklyBusinessLine[];
+  projectProgress: WeeklyProjectProgressItem[];
+  events: string[];
+  releasedNames: string[];
+  pendingApprovalCount: number;
+  hasTriggeredEvent: boolean;
 }
 
 export interface BusinessPLRecord {
@@ -567,9 +617,10 @@ export interface GameState {
   companyName: string;
   founderName: string;
   month: number;
-  phase: GamePhase; // 改善1: 'decision' (paused) | 'developing' (45s realtime, or 22s in fast mode)
-  monthElapsedSec: number; // 0..devDuration during developing phase
-  devInterventionsLeft: number; // 改善2: max 2 per dev phase
+  week: 1 | 2 | 3 | 4; // ターン制：1ヶ月＝4週間（W1..W4）
+  phase: GamePhase; // ターン制では常時 'decision'（時間自動停止）
+  monthElapsedSec: number; // 旧リアルタイム互換用（ターン制では0）
+  devInterventionsLeft: number; // ターン制：1週間に1回まで（週送りで1にリセット）
   bugRisk: number; // 0.03..0.65 probability of release bug accident
   speed: GameSpeed;
   cash: number; // 全社共通の現金（1つの財布）
@@ -622,6 +673,7 @@ export interface GameState {
   pendingAward: AwardResult | null;
   pendingAnnualUnlock: AnnualUnlockNotice | null;
   pendingIpoReview: IpoReviewResult | null;
+  pendingWeeklyReport: WeeklyReport | null;
   eventQueue: ActiveModal[];
   lastSavedAt: number;
   totalRevenueAccum: number;

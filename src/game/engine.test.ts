@@ -1,15 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  WEEKLY_INTERVENTIONS_PER_WEEK,
+  advanceFourWeeks,
   advanceSimulation,
-  buildCarryOverAfterGameOver,
+  advanceWeek,
   applyOfflineTimeCompensation,
   appointDirector,
   beginDevelopmentPhase,
+  buildCarryOverAfterGameOver,
   calculateBusinessSalePrice,
   calculateMoMGrowthRate,
   calculateRunway,
   calculateValuation,
+  calculateWeeklyProjectProgress,
   canLaunchNewBusiness,
   canStartDevelopmentPhase,
   closeCurrentModal,
@@ -174,11 +178,12 @@ test('Phase 1 Business Units: Year 5/7/9 unlocks, initial investment, independen
     axisAId: 'task',
     axisBId: 'smb',
     assignedIds: { maker: 'founder' },
-    launchDevImmediately: true,
   });
-  assert.equal(state.phase, 'developing');
+  assert.equal(state.phase, 'decision');
+  assert.equal(state.businesses[0].activeProjects.length, 1);
+  assert.equal(state.businesses[1].activeProjects.length, 1);
 
-  const settled = skipDevelopmentPhase(state, () => 0.5);
+  const settled = advanceFourWeeks(state, () => 0.9);
   assert.equal(settled.month, 50);
   assert.equal(settled.phase, 'decision');
   // Both businesses released their respective products and appear in Simple P&L!
@@ -207,8 +212,9 @@ test('Phase 1 Accounting: +15% social insurance, Profit vs Cash AR timing, and K
     axisBId: 'article',
     assignedIds: { maker: 'founder' },
   });
-  const afterM1 = skipDevelopmentPhase(state, () => 0.5);
+  const afterM1 = advanceFourWeeks(state, () => 0.9);
   const rec1 = afterM1.pendingSettlement!;
+  assert.ok(rec1, '4-week progression through W4 must produce Month 1 settlement record');
   assert.ok(rec1.newReceivable! > 0, 'Media should defer 45% revenue to next-month accounts receivable');
   assert.equal(
     rec1.cashChange,
@@ -277,12 +283,13 @@ test('Phase 1 Accounting: +15% social insurance, Profit vs Cash AR timing, and K
   assert.equal(kurojiResult.activeModal, 'gameover');
 });
 
-test('Improvement 1: Decision phase pauses time; starting project enters 45s dev phase and skip works', () => {
+test('Improvement 1: Turn-based progression pauses auto-time; planning queues project and weekly/4-week turns complete release & settlement', () => {
   let state = createInitialGameState('saas', 'ハイブリッド社', 'ミナト', null, true);
   assert.equal(state.phase, 'decision');
+  assert.equal(state.week, 1);
 
   const afterWait = advanceSimulation(state, 30, () => 0.5);
-  assert.equal(afterWait.monthElapsedSec, 0);
+  assert.equal(afterWait.week, 1);
   assert.equal(afterWait.month, 1);
 
   state = startProject(state, {
@@ -292,22 +299,23 @@ test('Improvement 1: Decision phase pauses time; starting project enters 45s dev
     axisBId: 'smb',
     assignedIds: { maker: 'founder' },
   });
-  assert.equal(state.phase, 'developing');
-  assert.equal(DEV_PHASE_DURATION_SEC, 45);
-  assert.equal(getDevPhaseDurationSec(state), 45);
+  assert.equal(state.phase, 'decision');
+  assert.equal(state.activeProjects.length, 1);
 
-  const mid = advanceSimulation(state, 10, () => 0.99);
-  assert.ok(mid.monthElapsedSec >= 10);
-  assert.ok(mid.activeProjects[0].progress > 15);
+  const afterW1 = advanceWeek(state, () => 0.99);
+  assert.equal(afterW1.week, 2);
+  assert.equal(afterW1.activeModal, 'weekly_report');
+  assert.ok(afterW1.activeProjects[0].progress >= 20 && afterW1.activeProjects[0].progress <= 35);
 
-  const skipped = skipDevelopmentPhase(mid, () => 0.5);
-  assert.equal(skipped.month, 2);
-  assert.equal(skipped.phase, 'decision');
-  assert.equal(skipped.products.length, 1);
-  assert.equal(skipped.history.length, 1);
+  const settled = advanceFourWeeks(closeCurrentModal(afterW1), () => 0.99);
+  assert.equal(settled.month, 2);
+  assert.equal(settled.week, 1);
+  assert.equal(settled.phase, 'decision');
+  assert.equal(settled.products.length, 1);
+  assert.equal(settled.history.length, 1);
 });
 
-test('Improvement 2: Dev interventions cap at 2 and apply snack & bugfix trade-offs', () => {
+test('Improvement 2: Dev interventions cap at 1 per week, reset on next week, and apply snack & bugfix trade-offs', () => {
   let state = createInitialGameState('food', 'キッチン社', '佐藤', null, true);
   state = hireCandidate(state, 'm01');
   state = syncActiveBusinessMirrors({
@@ -324,16 +332,27 @@ test('Improvement 2: Dev interventions cap at 2 and apply snack & bugfix trade-o
     axisBId: 'lineup',
     assignedIds: { maker: 'm01' },
   });
-  state = advanceSimulation(state, 15, () => 0.99);
-  assert.equal(state.devInterventionsLeft, 2);
+  assert.equal(state.devInterventionsLeft, WEEKLY_INTERVENTIONS_PER_WEEK);
 
+  // Week 1: snack consumes the 1/week allowance
   const cashBefore = state.cash;
   state = useDevIntervention(state, 'snack');
-  assert.equal(state.devInterventionsLeft, 1);
+  assert.equal(state.devInterventionsLeft, 0);
   assert.equal(state.cash, cashBefore - 15);
   const m01AfterSnack = state.members.find((m) => m.id === 'm01')!;
   assert.equal(m01AfterSnack.fatigue, 34);
   assert.equal(m01AfterSnack.loyalty, 73);
+
+  // Second attempt in the same week must be blocked
+  const cashAfterFirst = state.cash;
+  state = useDevIntervention(state, 'snack');
+  assert.equal(state.cash, cashAfterFirst);
+  assert.equal(state.devInterventionsLeft, 0);
+
+  // Advance to Week 2 -> allowance resets to 1 and bugfix applies trade-off
+  state = closeCurrentModal(advanceWeek(state, () => 0.99));
+  assert.equal(state.week, 2);
+  assert.equal(state.devInterventionsLeft, 1);
 
   const progBefore = state.activeProjects[0].progress;
   const riskBefore = state.bugRisk;
@@ -341,11 +360,6 @@ test('Improvement 2: Dev interventions cap at 2 and apply snack & bugfix trade-o
   assert.equal(state.devInterventionsLeft, 0);
   assert.ok(state.activeProjects[0].progress < progBefore);
   assert.ok(state.bugRisk < riskBefore);
-
-  const cashAfter2 = state.cash;
-  state = useDevIntervention(state, 'snack');
-  assert.equal(state.cash, cashAfter2);
-  assert.equal(state.devInterventionsLeft, 0);
 });
 
 test('Improvement 3: 2 named competitors share 100% market share with primary business and update on settlement', () => {
@@ -422,7 +436,7 @@ test('Fix 2: Year 1 food company has safe cash runway, while late-game scale ove
     axisBId: 'lineup',
     assignedIds: { maker: 'founder' },
   });
-  food = skipDevelopmentPhase(food, () => 0.5);
+  food = advanceFourWeeks(food, () => 0.9);
   assert.equal(food.month, 2);
   const runway = calculateRunway(food);
   assert.ok(
@@ -798,7 +812,10 @@ test('synergy, repetition decay, runway, bankruptcy, pitch, and offline compensa
   });
   const pastMs = Date.now() - 10_000;
   const compensated = applyOfflineTimeCompensation({ ...state, lastSavedAt: pastMs }, Date.now(), () => 0.99);
-  assert.ok(compensated.monthElapsedSec >= 9);
+  // Turn-based mode never auto-advances time while offline
+  assert.equal(compensated.month, state.month);
+  assert.equal(compensated.week, state.week);
+  assert.equal(compensated.activeProjects[0].progress, 0);
 
   const relRes = completeProjectRelease(state, state.activeProjects[0], () => 0.9);
   assert.equal(relRes.released.reviews.length, 3);
@@ -881,7 +898,7 @@ test('Directors: Autonomous management executes on dev start, strictly obeys mon
 
   const cashBefore = state.cash;
   const started = beginDevelopmentPhase(state, () => 0.35);
-  assert.equal(started.phase, 'developing');
+  assert.equal(started.phase, 'decision');
   assert.ok(started.businesses[0].activeProjects.length >= 1, 'Director should auto-queue a project');
   const report = started.businesses[0].lastDirectorReport!;
   assert.ok(report, 'Director report should be populated');
@@ -893,8 +910,13 @@ test('Directors: Autonomous management executes on dev start, strictly obeys mon
   assert.ok(report.plannedProjectName !== null);
   assert.ok(report.budgetShortageNote !== null, 'Tight 30万 cap on aggressive policy should log budgetShortageNote');
 
-  // Complete month and confirm directorReports appears in MonthlySettlement record
-  const settled = skipDevelopmentPhase(started, () => 0.5);
+  // Complete month via weekly turns and confirm directorReports appears in MonthlySettlement record
+  let settled = started;
+  let guard = 0;
+  while (settled.month === 20 && guard < 6) {
+    settled = advanceWeek(settled, () => 0.9);
+    guard += 1;
+  }
   assert.equal(settled.pendingSettlement?.directorReports?.length, 1);
   assert.equal(settled.pendingSettlement?.directorReports?.[0].directorName, '佐藤 ケンタ');
   assert.ok(settled.pendingSettlement!.directorReports![0].budgetSpent <= 30);
@@ -1718,10 +1740,10 @@ test('Batch2 Verification 1: Director delegation auto-starts development in next
     'Delegated business must allow starting dev phase automatically in the next month',
   );
 
-  // Start dev phase -> director auto-plans project & spends within cap
+  // Next month turn advance -> director auto-plans project & spends within cap
   const cashBeforeAuto = nextMonthState.cash;
   const startedM19 = beginDevelopmentPhase(nextMonthState, () => 0.25);
-  assert.equal(startedM19.phase, 'developing', 'beginDevelopmentPhase must enter developing phase automatically');
+  assert.equal(startedM19.phase, 'decision', 'Turn-based mode stays in decision phase after director auto-plan');
   assert.equal(startedM19.businesses[0].activeProjects.length, 1, 'Director must auto-queue a project');
   const spentM19 = cashBeforeAuto - startedM19.cash;
   assert.ok(
@@ -1729,10 +1751,12 @@ test('Batch2 Verification 1: Director delegation auto-starts development in next
     `Director immediate cash spend (${spentM19}万) must never exceed monthlyBudgetCap (80万)`,
   );
 
-  // Complete dev -> settle Month 19 -> Monthly Report must show Director actions
-  const afterSkip = skipDevelopmentPhase(startedM19, () => 0.5);
-  const settledM19 =
-    afterSkip.pendingSettlement ?? processMonthlySettlement(afterSkip, () => 0.9).pendingSettlement;
+  // Advance 4 weeks to settle Month 19 -> Monthly Report must show Director actions
+  let curM19 = startedM19;
+  for (let w = 0; w < 4 && curM19.month === 19; w++) {
+    curM19 = advanceWeek(curM19, () => 0.9);
+  }
+  const settledM19 = curM19.pendingSettlement;
   assert.ok(settledM19, 'Month 19 must produce a MonthlyRecord');
   const reports = settledM19!.directorReports ?? [];
   assert.equal(reports.length, 1, 'Monthly settlement must contain 1 Director Monthly Report');
@@ -2303,10 +2327,12 @@ test('Batch3 Verification 2: IPO review triggers only at Month 120, evaluates to
     axisAId: 'chat',
     axisBId: 'smb',
     assignedIds: { maker: founderId },
-    launchDevImmediately: true,
   });
-  assert.equal(plannedY11.phase, 'developing', 'Player must be able to develop normally after IPO failure');
-  const settledM121 = processMonthlySettlement(plannedY11, () => 0.9);
+  assert.equal(plannedY11.phase, 'decision', 'Planning returns to decision phase in turn-based mode');
+  assert.equal(plannedY11.businesses[0].activeProjects.length, 1, 'Player must be able to queue projects after IPO failure');
+  const afterOneWeekY11 = advanceWeek(plannedY11, () => 0.9);
+  assert.ok(afterOneWeekY11.businesses[0].activeProjects[0].progress > 0, 'Project must progress weekly after IPO failure');
+  const settledM121 = processMonthlySettlement(afterOneWeekY11, () => 0.9);
   assert.equal(settledM121.month, 122, 'Monthly cycle must continue seamlessly into Month 122');
 });
 
@@ -2527,46 +2553,288 @@ test('Batch3 Verification 3: 18-month 4-business accounting stays strictly consi
   );
 });
 
-test('Dev event that fires on the finishing tick is shown before release and still affects the project', () => {
-  let state = createInitialGameState('saas', 'イベント社', 'ミナト', null, true);
+test('Phase 6A Turn-Based 1: No auto-progression; 1-week ticks progress ~25%/wk, release at ~4 weeks, and open Weekly Report + Month-End Settlement', () => {
+  let state = createInitialGameState('saas', 'ターン制開発社', 'ミナト', null, true);
+  assert.equal(state.week, 1);
+  assert.equal(state.month, 1);
+  assert.equal(state.devInterventionsLeft, 1);
+
+  // Realtime advanceSimulation is a no-op
+  const afterIdle = advanceSimulation(state, 120, () => 0.5);
+  assert.equal(afterIdle.week, 1);
+  assert.equal(afterIdle.month, 1);
+
+  // Confirming a project queues it and returns to decision phase without advancing a week
   state = startProject(state, {
     slotIndex: 0,
-    name: '一気にリリース',
+    name: '週次タスクPro',
     axisAId: 'task',
     axisBId: 'smb',
     assignedIds: { maker: 'founder' },
   });
-  // Put the project just before the event window, then take one huge tick (x4 speed)
-  // that would carry it straight past 100%.
+  assert.equal(state.phase, 'decision');
+  assert.equal(state.week, 1);
+  assert.equal(state.activeProjects.length, 1);
+
+  const est = calculateWeeklyProjectProgress(state.businesses[0], state.activeProjects[0]);
+  assert.ok(est.weeklyProgress >= 20 && est.weeklyProgress <= 32, `Baseline weekly progress should be ~25%, got ${est.weeklyProgress}`);
+
+  // Step Weeks 1 -> 2 -> 3 -> 4 (Month-End + Release)
+  const w1 = advanceWeek(state, () => 0.99);
+  assert.equal(w1.week, 2);
+  assert.equal(w1.month, 1);
+  assert.equal(w1.activeModal, 'weekly_report');
+  assert.equal(w1.pendingWeeklyReport?.isMonthEnd, false);
+  assert.equal(w1.pendingWeeklyReport?.projectProgress[0].nextProgress, est.weeklyProgress);
+
+  const w2 = advanceWeek(closeCurrentModal(w1), () => 0.99);
+  assert.equal(w2.week, 3);
+  assert.equal(w2.activeModal, 'weekly_report');
+
+  const w3 = advanceWeek(closeCurrentModal(w2), () => 0.99);
+  assert.equal(w3.week, 4);
+  assert.equal(w3.activeModal, 'weekly_report');
+
+  const w4 = advanceWeek(closeCurrentModal(w3), () => 0.99);
+  assert.equal(w4.month, 2, 'Week 4 must advance into Month 2');
+  assert.equal(w4.week, 1, 'Month 2 must start on Week 1');
+  assert.equal(w4.products.length, 1, 'Project must complete and release at 100% on Week 4');
+  assert.equal(w4.activeModal, 'weekly_report');
+  assert.equal(w4.pendingWeeklyReport?.isMonthEnd, true);
+  assert.ok(w4.pendingWeeklyReport?.releasedNames.includes('週次タスクPro'));
+  assert.ok(w4.eventQueue.includes('release'), 'Release modal must follow Weekly Report');
+  assert.ok(w4.eventQueue.includes('settlement'), 'Monthly Settlement modal must follow Week 4 Weekly Report');
+
+  // Closing weekly_report -> release -> settlement transitions cleanly
+  const afterWeekly = closeCurrentModal(w4);
+  assert.equal(afterWeekly.activeModal, 'release');
+  const afterRelease = closeCurrentModal(afterWeekly);
+  assert.equal(afterRelease.activeModal, 'settlement');
+  const afterSettlement = closeCurrentModal(afterRelease);
+  assert.equal(afterSettlement.activeModal, null);
+  assert.equal(afterSettlement.phase, 'decision');
+});
+
+test('Phase 6A Turn-Based 2: Weekly recurring revenue, ad cost, and AR reconcile with Month-End P&L with zero double-counting', () => {
+  let state = createInitialGameState('saas', '週次会計監査社', 'サクラ', null, true);
+  state = hireCandidate(state, 'm01');
+  state = setActiveBusinessAdPlan(state, 'sns_basic'); // 15万/month
   state = syncActiveBusinessMirrors({
     ...state,
-    speed: 4,
-    businesses: state.businesses.map((b) => ({
-      ...b,
-      activeProjects: b.activeProjects.map((p) => ({ ...p, progress: 90 })),
-    })),
+    month: 3,
+    week: 1,
+    cash: 1500,
+    businesses: [
+      {
+        ...state.businesses[0],
+        customers: 400,
+        reputation: 4.1,
+        retentionRate: 86,
+        accountsReceivable: 60,
+        products: [
+          {
+            id: 'p_weekly_acc',
+            name: '定番SaaS',
+            axisAId: 'task',
+            axisBId: 'smb',
+            axisALabel: 'タスク',
+            axisBLabel: '中小企業',
+            synergy: 'god',
+            quality: 75,
+            appeal: 75,
+            rating: 4.3,
+            newCustomers: 400,
+            initialRevenue: 120,
+            totalRevenue: 120,
+            releaseMonth: 1,
+            wasTrend: false,
+            wasBuzz: false,
+            wasControversy: false,
+            reviews: [],
+            freshness: 100,
+          },
+        ],
+      },
+    ],
   });
-  const next = advanceSimulation(state, 5, () => 0.1);
-  assert.equal(next.activeModal, 'event');
-  assert.ok(next.pendingEvent, 'dev event should be pending');
-  assert.equal(next.activeProjects.length, 1, 'project should be held until the event resolves');
-  assert.ok(next.activeProjects[0].progress < 100);
-  assert.equal(next.products.length, 0);
+
+  const cashStart = state.cash;
+  let cur = state;
+  let sumWeeklyRev = 0;
+  let sumWeeklyAd = 0;
+  for (let w = 1; w <= 4; w++) {
+    cur = advanceWeek(cur, () => 0.99);
+    const rep = cur.pendingWeeklyReport!;
+    assert.ok(rep.totalRevenue > 0, `Week ${w} should book recurring revenue`);
+    assert.ok(rep.totalAdCost > 0, `Week ${w} should deduct weekly ad cost`);
+    sumWeeklyRev += rep.totalRevenue;
+    sumWeeklyAd += rep.totalAdCost;
+    if (w < 4) cur = closeCurrentModal(cur);
+  }
+
+  const pl = cur.pendingSettlement!;
+  assert.ok(pl, 'Week 4 must finalize Monthly Settlement');
+  assert.equal(sumWeeklyAd, 18, '4 weekly ad deductions must equal exact monthly ad plan cost (18万)');
+  assert.equal(pl.adCost, sumWeeklyAd, 'Monthly P&L adCost must match sum of weekly ad deductions');
+  assert.equal(pl.recurringRevenue, sumWeeklyRev, 'Monthly P&L recurringRevenue must match sum of weekly recurring revenues');
+
+  // Exact cash continuity across the entire 4-week month (proves zero double-counting of adCost or recurring cash!)
+  const actualMonthCashDelta = cur.cash - cashStart;
+  assert.equal(
+    actualMonthCashDelta,
+    pl.cashChange,
+    `Actual cash change over 4 weeks (${actualMonthCashDelta}万) must equal Monthly PL cashChange (${pl.cashChange}万)`,
+  );
+  assert.equal(
+    pl.cashChange,
+    pl.netProfit + (pl.receivableCollected ?? 0) - (pl.newReceivable ?? 0),
+    'Cash change must satisfy netProfit + AR collected - new AR',
+  );
+});
+
+test('Phase 6A Turn-Based 3: advanceFourWeeks stops immediately on mid-month Release (100%), Interactive Event, Approval/Crisis, and Bankruptcy', () => {
+  // 1. Mid-month Release halt (project already at 60% on W1 -> releases on W2, stops before W4!)
+  let relState = createInitialGameState('saas', '途中停止テスト社', 'ハルト', null, true);
+  relState = startProject(relState, {
+    slotIndex: 0,
+    name: '高速リリース作',
+    axisAId: 'task',
+    axisBId: 'smb',
+    assignedIds: { maker: 'founder' },
+  });
+  relState = syncActiveBusinessMirrors({
+    ...relState,
+    businesses: [
+      {
+        ...relState.businesses[0],
+        activeProjects: [{ ...relState.businesses[0].activeProjects[0], progress: 60, midEventTriggered: true }],
+      },
+    ],
+  });
+  const afterRelBatch = advanceFourWeeks(relState, () => 0.99);
+  assert.equal(afterRelBatch.month, 1, 'Must halt mid-month before Month-End when product releases on W2');
+  assert.equal(afterRelBatch.week, 3, 'Released during W2 -> ready at W3');
+  assert.equal(afterRelBatch.products.length, 1);
+  assert.ok(
+    afterRelBatch.pendingWeeklyReport?.stopReason?.includes('リリース'),
+    `Expected release stopReason, got "${afterRelBatch.pendingWeeklyReport?.stopReason}"`,
+  );
+  assert.ok(afterRelBatch.eventQueue.includes('release'));
+
+  // 2. Mid-month Interactive Event halt (rng=0.05 triggers mid-dev event on W2 when progress crosses 48%)
+  let evState = createInitialGameState('saas', 'イベント停止社', 'ハルト', null, true);
+  evState = startProject(evState, {
+    slotIndex: 0,
+    name: 'イベント検証作',
+    axisAId: 'task',
+    axisBId: 'smb',
+    assignedIds: { maker: 'founder' },
+  });
+  const afterEvBatch = advanceFourWeeks(evState, () => 0.05);
+  assert.equal(afterEvBatch.month, 1, 'Must halt before Month-End on interactive event');
+  assert.ok(afterEvBatch.pendingEvent, 'Interactive event must be queued for player decision');
+  assert.ok(
+    afterEvBatch.pendingWeeklyReport?.stopReason?.includes('イベント'),
+    `Expected event stopReason, got "${afterEvBatch.pendingWeeklyReport?.stopReason}"`,
+  );
+
+  // 3. Mid-month Bankruptcy halt (cash drops <= 0 from weekly ad cost on W1)
+  let brokeState = createInitialGameState('saas', '週次倒産テスト社', 'ハルト', null, true);
+  brokeState = setActiveBusinessAdPlan(brokeState, 'media_pr'); // 40万/month -> 10万/week
+  brokeState = { ...brokeState, cash: 5 };
+  const afterBrokeBatch = advanceFourWeeks(brokeState, () => 0.99);
+  assert.equal(afterBrokeBatch.activeModal, 'gameover', 'Mid-month cash <= 0 must halt immediately with gameover');
+});
+
+test('Phase 6A Turn-Based 4: Save migration v7 (realtime) -> v8 (turn-based) preserves progress, converts elapsed seconds to week 1..4, and shows notice', () => {
+  const base = createInitialGameState('saas', '旧リアルタイム社', 'ユイ', null, true);
+  const v7Save = {
+    ...base,
+    version: 7,
+    month: 38,
+    stage: 'growth' as const,
+    phase: 'developing' as const,
+    monthElapsedSec: 26, // ~58% into 45s realtime month -> Week 3
+    week: undefined as unknown as 1 | 2 | 3 | 4,
+    cash: 2345,
+    businesses: [
+      {
+        ...base.businesses[0],
+        activeProjects: [
+          {
+            slotIndex: 0,
+            id: 'proj_v7_1',
+            name: '進行中プロダクト',
+            axisAId: 'task',
+            axisBId: 'smb',
+            assignedIds: { maker: 'founder' },
+            progress: 58,
+            qualityScore: 45,
+            appealScore: 42,
+            bugCount: 0,
+            stockLot: 'standard' as const,
+            midEventTriggered: true,
+            startedMonth: 38,
+          },
+        ],
+      },
+    ],
+  };
+
+  const migrated = migrateGameState(v7Save);
+  assert.equal(migrated.version, SAVE_VERSION);
+  assert.equal(SAVE_VERSION, 8);
+  assert.equal(migrated.month, 38, 'Month must never demote on migration');
+  assert.equal(migrated.stage, 'growth', 'Stage must never demote on migration');
+  assert.equal(migrated.phase, 'decision', 'Turn-based migration always enters decision phase');
+  assert.equal(migrated.week, 3, '26s/45s elapsed must map cleanly to Week 3');
+  assert.equal(migrated.cash, 2345, 'Cash must be preserved exactly');
+  assert.equal(migrated.businesses[0].activeProjects.length, 1, 'In-flight project must be preserved');
+  assert.equal(migrated.businesses[0].activeProjects[0].progress, 58, 'In-flight project progress must be preserved');
+  assert.equal(migrated.devInterventionsLeft, 1, 'Weekly interventions initialized to 1');
+  assert.ok(
+    migrated.migrationNotice && migrated.migrationNotice.includes('ターン制'),
+    `Expected turn-based migration notice, got "${migrated.migrationNotice}"`,
+  );
+
+  // Export -> Import round-trip keeps v8 turn-based state intact
+  const exported = exportSaveString(migrated);
+  const imported = importSaveString(exported);
+  assert.equal(imported.ok, true);
+  if (imported.ok) {
+    assert.equal(imported.state.version, 8);
+    assert.equal(imported.state.month, 38);
+    assert.equal(imported.state.week, 3);
+    assert.equal(imported.state.businesses[0].activeProjects[0].progress, 58);
+  }
 });
 
 test('Game over keeps encyclopedia & achievements but grants no new cash/fame bonus', () => {
-  const state = createInitialGameState('saas', '倒産社', 'ミナト', null, true);
-  const failed = syncActiveBusinessMirrors({
-    ...state,
-    achievements: ['first_release'],
-    businesses: state.businesses.map((b) => ({
-      ...b,
-      discoveredCombos: {
-        ...b.discoveredCombos,
-        'task+smb': { axisAId: 'task', axisBId: 'smb', bestScore: 70, count: 1 } as never,
-      },
-    })),
-  });
+  const base = createInitialGameState('saas', '倒産社', 'ミナト', null, true);
+  const failed = {
+    ...base,
+    achievements: [...base.achievements, 'first_release'],
+    businesses: base.businesses.map((biz, idx) =>
+      idx === 0
+        ? {
+            ...biz,
+            discoveredCombos: {
+              ...biz.discoveredCombos,
+              'task+smb': {
+                key: 'task+smb',
+                axisAId: 'task',
+                axisBId: 'smb',
+                synergy: 'good' as const,
+                bestQuality: 80,
+                timesUsed: 1,
+                lastUsedMonth: 1,
+              },
+            },
+          }
+        : biz,
+    ),
+  };
+
   const carry = buildCarryOverAfterGameOver(failed, null);
   assert.equal(carry.bonusCash, 0);
   assert.equal(carry.bonusFame, 0);
@@ -2575,10 +2843,21 @@ test('Game over keeps encyclopedia & achievements but grants no new cash/fame bo
   assert.ok(carry.discoveredCombosByType.saas?.['task+smb']);
   assert.ok(carry.playthroughCount >= 1);
 
-  // Existing clear bonuses are preserved, not increased.
-  const prior = { playthroughCount: 2, bonusCash: 150, bonusFame: 35, unlockedAchievements: [], discoveredCombosByType: {}, clearedTypes: ['food' as const] };
-  const carry2 = buildCarryOverAfterGameOver(failed, prior);
-  assert.equal(carry2.bonusCash, 150);
-  assert.equal(carry2.bonusFame, 35);
-  assert.deepEqual(carry2.clearedTypes, ['food']);
+  const existingCarry = {
+    playthroughCount: 2,
+    bonusCash: 150,
+    bonusFame: 35,
+    unlockedAchievements: [],
+    discoveredCombosByType: {},
+    clearedTypes: ['food' as const],
+  };
+  const merged = buildCarryOverAfterGameOver(failed, existingCarry);
+  assert.equal(merged.bonusCash, 150);
+  assert.equal(merged.bonusFame, 35);
+  assert.deepEqual(merged.clearedTypes, ['food']);
+  assert.ok(merged.unlockedAchievements.includes('first_release'));
+  assert.ok(merged.discoveredCombosByType.saas?.['task+smb']);
+  assert.ok(merged.playthroughCount >= 2);
 });
+
+

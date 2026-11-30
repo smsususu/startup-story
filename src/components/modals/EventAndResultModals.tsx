@@ -693,11 +693,13 @@ export function MonthlySettlementModal({
 
 export function PendingApprovalConfirmModal({
   pendingCount,
+  proceedLabel = 'このまま週を進める',
   onOpenApproval,
   onProceedAnyway,
   onCancel,
 }: {
   pendingCount: number;
+  proceedLabel?: string;
   onOpenApproval: () => void;
   onProceedAnyway: () => void;
   onCancel: () => void;
@@ -719,7 +721,7 @@ export function PendingApprovalConfirmModal({
         </div>
         <div className="p-4 flex flex-col gap-3">
           <p className="text-[13px] font-bold text-[#1e1b18] leading-relaxed">
-            決裁キューに重要な案件が <span className="font-num text-rose-700">{pendingCount}件</span> 残っています。このまま開発スタートして月を進めますか？
+            決裁キューに重要な案件が <span className="font-num text-rose-700">{pendingCount}件</span> 残っています。このまま週を進めますか？
           </p>
           <div className="flex flex-col gap-2">
             <button
@@ -736,7 +738,7 @@ export function PendingApprovalConfirmModal({
               onClick={onProceedAnyway}
               className="pixel-btn w-full min-h-[42px] bg-amber-300 hover:bg-amber-400 text-[#1e1b18] rounded-lg text-[13px] font-extrabold"
             >
-              このまま開発スタート
+              {proceedLabel}
             </button>
             <button
               type="button"
@@ -1057,7 +1059,7 @@ export function IpoReviewModal({
                 : 'IPO基準未達（総合65点以上で上場承認）'}
             </div>
             <div className="text-[12px] text-blue-100 mt-0.5">
-              公募資金 +{Math.round(val * 0.25).toLocaleString()}万円 ／ クリア後は高速モード（約22秒）解禁！
+              公募資金 +{Math.round(val * 0.25).toLocaleString()}万円 ／ クリア後もエンドレス経営・2周目が解禁！
             </div>
           </button>
 
@@ -1068,7 +1070,7 @@ export function IpoReviewModal({
           >
             <div className="text-[15px] font-extrabold">買収提示を受け入れる（M&A仮クリア）</div>
             <div className="text-[12px] text-amber-950 mt-0.5">
-              大手からの買収提案を受諾（売却資金 +{Math.round(val * 0.4).toLocaleString()}万円）＆高速モード解禁
+              大手からの買収提案を受諾（売却資金 +{Math.round(val * 0.4).toLocaleString()}万円）＆2周目特典解禁
             </div>
           </button>
 
@@ -1077,7 +1079,7 @@ export function IpoReviewModal({
             onClick={onContinueEndless}
             className="pixel-btn w-full min-h-[44px] bg-white text-[#1e1b18] rounded-lg text-[13px] font-extrabold"
           >
-            継続経営する（11年目以降へ・高速モード解禁）
+            継続経営する（11年目以降へ）
           </button>
         </div>
       </div>
@@ -1124,7 +1126,7 @@ export function ExitOfferModal({
               : `${state.founderName}さんの挑戦が実を結び、歴史に名を残すスタートアップ一代記となりました！`}
           </p>
           <div className="w-full p-2.5 bg-amber-50 border-2 border-[#1e1b18] rounded-lg text-[12px] font-extrabold text-amber-950">
-            クリア特典：開発フェーズを約22秒に短縮する「高速モード」が解禁されました！（画面上部で切替可）
+            クリア特典：引き継ぎ2周目モードとエンドレス経営が解禁されました！
           </div>
           <div className="w-full grid grid-cols-3 gap-1.5 text-center">
             <div className="pixel-panel p-2 rounded-lg">
@@ -1147,7 +1149,7 @@ export function ExitOfferModal({
               onClick={onContinueEndless}
               className="pixel-btn w-full min-h-[46px] bg-blue-600 text-white rounded-lg text-[15px] font-extrabold"
             >
-              このまま高速モードで会社経営を続ける
+              このまま会社経営を続ける（エンドレス）
             </button>
             <button
               type="button"
@@ -1181,7 +1183,7 @@ export function ExitOfferModal({
         >
           <div className="text-[16px] font-extrabold">大手による買収（M&A）を受け入れる</div>
           <div className="text-[12px] text-amber-950 mt-0.5">
-            巨額のイグジットを実現して仮クリア（売却資金 +{Math.round(val * 0.4).toLocaleString()}万円＆高速モード解禁）
+            巨額のイグジットを実現して仮クリア（売却資金 +{Math.round(val * 0.4).toLocaleString()}万円）
           </div>
         </button>
 

@@ -9,7 +9,6 @@ import {
   getActiveBusiness,
   getAvailableAxisA,
   getAvailableAxisB,
-  getDevPhaseDurationSec,
   getMaxProjectSlots,
   getRepetitionDecay,
 } from '../../game/engine';
@@ -40,7 +39,6 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
   const availA = useMemo(() => getAvailableAxisA(state), [state]);
   const availB = useMemo(() => getAvailableAxisB(state), [state]);
   const maxSlots = getMaxProjectSlots(state);
-  const devDuration = getDevPhaseDurationSec(state);
 
   const openSlot = [0, 1].find(
     (idx) => idx < maxSlots && !state.activeProjects.some((p) => p.slotIndex === idx),
@@ -86,10 +84,8 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
 
   const ecDeposit = state.companyType === 'ec' ? (stockLot === 'low' ? 15 : stockLot === 'standard' ? 35 : 70) : 0;
   const canAfford = state.cash >= ecDeposit;
-  const canQueueMultiBiz =
-    state.businesses.length > 1 && state.phase === 'decision' && state.activeProjects.length === 0;
 
-  const handleLaunch = (launchDevImmediately: boolean) => {
+  const handleConfirm = () => {
     if (openSlot === undefined || !canAfford) return;
     onStartProject({
       slotIndex: openSlot,
@@ -99,14 +95,14 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
       assignedIds,
       stockLot,
       deathMarch,
-      launchDevImmediately,
+      launchDevImmediately: false,
     });
   };
 
   return (
     <ModalFrame
       title={`${activeBiz.name} · 新規企画`}
-      subtitle={`開発枠 ${state.activeProjects.length}/${maxSlots} · 流行：${trendLabel}（次期：${nextTrendLabel}）`}
+      subtitle={`開発枠 ${state.activeProjects.length}/${maxSlots} · 開発目安：約4週間 · 流行：${trendLabel}`}
       headerBg={cfg.accentDark}
       onClose={onClose}
       footer={
@@ -119,30 +115,24 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
             この事業の開発枠は稼働中です（閉じる）
           </button>
         ) : (
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-1">
             <button
               type="button"
-              onClick={() => handleLaunch(true)}
+              data-testid="confirm-plan-btn"
+              onClick={handleConfirm}
               disabled={!canAfford}
-              className="pixel-btn w-full min-h-[48px] text-white rounded-lg text-[16px] font-extrabold"
+              className="pixel-btn w-full min-h-[48px] text-white rounded-lg text-[15px] font-extrabold"
               style={{ backgroundColor: cfg.accentColor }}
             >
               {ecDeposit > 0
-                ? `手付${ecDeposit}万円で${isRenewal ? 'リニューアル' : ''}開発スタート！（約${devDuration}秒）`
+                ? `手付${ecDeposit}万円で${isRenewal ? 'リニューアル' : ''}企画を確定（約4週間）`
                 : isRenewal
-                  ? `リニューアル開発スタート！（約${devDuration}秒）`
-                  : `開発スタート！（約${devDuration}秒）`}
+                  ? 'リニューアル企画を確定（約4週間）'
+                  : '企画を確定して開発準備（約4週間）'}
             </button>
-            {canQueueMultiBiz && (
-              <button
-                type="button"
-                onClick={() => handleLaunch(false)}
-                disabled={!canAfford}
-                className="pixel-btn w-full min-h-[38px] bg-stone-100 text-[#1e1b18] rounded-lg text-[13px] font-bold"
-              >
-                この事業に予約して他事業も企画する（時間停止のまま）
-              </button>
-            )}
+            <div className="text-center text-[11px] font-bold text-stone-600">
+              ※確定後は判断フェーズに戻ります。「次の週へ」で開発が進みます
+            </div>
           </div>
         )
       }
@@ -150,7 +140,7 @@ export function PlanningModal({ state, onClose, onStartProject }: PlanningModalP
       <div className="flex flex-col gap-4">
         {openSlot === undefined && (
           <div className="p-3 bg-amber-50 border-2 border-amber-500 rounded-lg text-[13px] font-bold text-amber-950">
-            この事業はすでに企画がセットされています。別の事業に切り替えて企画するか、オフィス画面から開発スタートしてください！
+            この事業はすでに企画がセットされています。別の事業に切り替えて企画するか、右下の「次の週へ」で開発を進めてください！
           </div>
         )}
 

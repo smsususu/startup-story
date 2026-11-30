@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { HOW_TO_PLAY_SECTIONS } from '../../game/data/texts';
 import { exportSaveString, importSaveString } from '../../game/engine';
-import { GameSpeed, GameState } from '../../game/types';
+import { GameState } from '../../game/types';
 import { ModalFrame } from './ModalFrame';
 
 export function HelpModal({ onClose }: { onClose: () => void }) {
@@ -15,7 +15,7 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
     >
       <div className="flex flex-col gap-2.5" data-testid="help-modal">
         <div className="p-2.5 bg-amber-50 border-2 border-[#1e1b18] rounded-lg text-[12px] text-[#1e1b18] leading-relaxed">
-          <strong>基本の流れ：</strong>右下の「メニュー」から企画・採用・資金調達・決裁を進め、準備ができたらオフィスの「開発スタート！」で1ヶ月を進めます。
+          <strong>基本の流れ：</strong>判断フェーズ中に「メニュー」から企画・採用・資金調達・決裁を進め、準備できたら右下の「次の週へ」（1週間）または「4週」（月送り）でターンを進めます。
         </div>
 
         <div className="p-2.5 bg-sky-50 border border-sky-400 rounded-lg text-[12px] text-sky-950 leading-relaxed">
@@ -49,8 +49,6 @@ interface SettingsModalProps {
   state: GameState;
   muted: boolean;
   onClose: () => void;
-  onChangeSpeed: (speed: GameSpeed) => void;
-  onToggleFastMode: () => void;
   onToggleMute: () => void;
   onImportState: (imported: GameState) => void;
   onReturnToTitle: () => void;
@@ -61,8 +59,6 @@ export function SettingsModal({
   state,
   muted,
   onClose,
-  onChangeSpeed,
-  onToggleFastMode,
   onToggleMute,
   onImportState,
   onReturnToTitle,
@@ -103,29 +99,9 @@ export function SettingsModal({
       onClose={onClose}
     >
       <div className="flex flex-col gap-3" data-testid="settings-modal">
-        {/* Speed & Audio Settings */}
+        {/* Audio Settings */}
         <div className="pixel-panel p-3 rounded-lg flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-extrabold">進行速度</span>
-            <div className="flex border-2 border-[#1e1b18] rounded overflow-hidden">
-              {([1, 2, 4] as GameSpeed[]).map((spd) => (
-                <button
-                  key={spd}
-                  type="button"
-                  onClick={() => onChangeSpeed(spd)}
-                  className={`min-w-[40px] min-h-[34px] text-[12px] font-num font-bold ${
-                    state.speed === spd
-                      ? 'bg-[#1e1b18] text-amber-300'
-                      : 'bg-white text-stone-700 hover:bg-stone-100'
-                  }`}
-                >
-                  {spd}x
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-200">
             <span className="text-[13px] font-extrabold">効果音</span>
             <button
               type="button"
@@ -136,24 +112,6 @@ export function SettingsModal({
               {muted ? 'ミュート中（ONにする）' : 'ON（ミュートにする）'}
             </button>
           </div>
-
-          {state.fastModeUnlocked && (
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-200">
-              <div>
-                <div className="text-[13px] font-extrabold">高速モード（クリア特典）</div>
-                <div className="text-[11px] text-stone-600">開発フェーズを約22秒に短縮</div>
-              </div>
-              <button
-                type="button"
-                onClick={onToggleFastMode}
-                className={`pixel-btn min-h-[34px] px-3 rounded text-[12px] font-extrabold ${
-                  state.fastModeEnabled ? 'bg-amber-400 text-[#1e1b18]' : 'bg-white text-stone-700'
-                }`}
-              >
-                {state.fastModeEnabled ? 'ON' : 'OFF'}
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Save Auto-Save Notice & Export/Import */}

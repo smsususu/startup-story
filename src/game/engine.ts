@@ -57,6 +57,9 @@ import {
   BankLoan,
   DirectorMonthlyReport,
   DirectorPolicy,
+  WeeklyBusinessLine,
+  WeeklyProjectProgressItem,
+  WeeklyReport,
 } from './types';
 import {
   BusinessMaturityStatus,
@@ -65,6 +68,7 @@ import {
   getBusinessDirectorMember,
   getBusinessMaturityStatus,
   isBusinessDelegatedActive,
+  isMinorEventForDirector,
 } from './directors';
 import {
   BankUnderwritingSummary,
@@ -97,7 +101,8 @@ import {
   maybeCreateCompanyCrisisApproval,
 } from './synergyAndCrisis';
 
-export const SAVE_VERSION = 7;
+export const SAVE_VERSION = 8;
+export const WEEKLY_INTERVENTIONS_PER_WEEK = 1;
 export const SAVE_STORAGE_KEY = 'startup_ichidaiki_save_v1';
 export const NGPLUS_STORAGE_KEY = 'startup_ichidaiki_ngplus_v1';
 
@@ -579,6 +584,18 @@ function sanitizeBusinessUnit(rawBiz: Partial<BusinessUnit>, idx: number, year: 
         : 150,
     delegationPaused: Boolean(rawBiz.delegationPaused),
     lastDirectorReport: rawBiz.lastDirectorReport ?? null,
+    weeklyAccruedRecurringRev:
+      typeof rawBiz.weeklyAccruedRecurringRev === 'number' ? rawBiz.weeklyAccruedRecurringRev : 0,
+    weeklyAccruedImmediateCash:
+      typeof rawBiz.weeklyAccruedImmediateCash === 'number' ? rawBiz.weeklyAccruedImmediateCash : 0,
+    weeklyAccruedNewAR:
+      typeof rawBiz.weeklyAccruedNewAR === 'number' ? rawBiz.weeklyAccruedNewAR : 0,
+    weeklyAccruedAdCost:
+      typeof rawBiz.weeklyAccruedAdCost === 'number' ? rawBiz.weeklyAccruedAdCost : 0,
+    weeklyAccruedCustomerDelta:
+      typeof rawBiz.weeklyAccruedCustomerDelta === 'number' ? rawBiz.weeklyAccruedCustomerDelta : 0,
+    directorAutoRanMonth:
+      typeof rawBiz.directorAutoRanMonth === 'number' ? rawBiz.directorAutoRanMonth : undefined,
   };
 }
 
@@ -642,11 +659,12 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     );
     businesses = [legacyBiz];
     migrationNotice =
-      '事業制へアップデート済：既存データは「第1事業」に引き継ぎました。';
+      '事業制＆ターン制（1ターン＝1週間）へ移行済：既存データは「第1事業」に引き継ぎました。';
   } else {
     businesses = raw.businesses!.map((b, i) => sanitizeBusinessUnit(b, i, year));
-    if (typeof raw.version === 'number' && raw.version < SAVE_VERSION && !migrationNotice) {
-      migrationNotice = 'セーブデータを最新バージョンへ安全に移行し、不足項目を初期補完しました！';
+    if (typeof raw.version === 'number' && raw.version < SAVE_VERSION) {
+      migrationNotice =
+        'ターン制（1ターン＝1週間）へ移行しました：現在の年月週・開発進捗を引き継ぎました！';
     }
   }
 
@@ -654,14 +672,6 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     raw.activeBusinessId && businesses.some((b) => b.id === raw.activeBusinessId)
       ? raw.activeBusinessId
       : businesses[0].id;
-
-  const anyActiveProj = businesses.some((b) => b.activeProjects.length > 0);
-  const phase =
-    raw.phase === 'decision' || raw.phase === 'developing'
-      ? raw.phase
-      : anyActiveProj
-        ? 'developing'
-        : 'decision';
 
   const history: MonthlyRecord[] = Array.isArray(raw.history)
     ? raw.history.map((h) => ({
@@ -679,6 +689,17 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     typeof raw.monthElapsedSec === 'number'
       ? clamp(raw.monthElapsedSec, 0, maxDevSec)
       : 0;
+
+  // Convert realtime elapsed seconds into 1..4 week when migrating from pre-v8 saves
+  const week: 1 | 2 | 3 | 4 =
+    raw.week === 1 || raw.week === 2 || raw.week === 3 || raw.week === 4
+      ? raw.week
+      : raw.phase === 'developing' && elapsed > 0
+        ? (clamp(Math.floor((elapsed / Math.max(1, maxDevSec)) * 4) + 1, 1, 4) as 1 | 2 | 3 | 4)
+        : 1;
+
+  // Turn-based mode always sits cleanly in decision phase (no automatic clock!)
+  const phase: GameState['phase'] = 'decision';
 
   const defaultUnlockedYears: number[] = [];
   for (let y = 2; y <= Math.min(9, year); y++) {
@@ -700,12 +721,15 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     companyName: raw.companyName || cfg.defaultCompanyNames[0],
     founderName: raw.founderName || '創業者',
     month,
+    week,
     phase,
-    monthElapsedSec: phase === 'decision' ? 0 : elapsed,
+    monthElapsedSec: 0,
     devInterventionsLeft:
-      typeof raw.devInterventionsLeft === 'number' ? clamp(raw.devInterventionsLeft, 0, 2) : 2,
+      typeof raw.devInterventionsLeft === 'number'
+        ? clamp(raw.devInterventionsLeft, 0, WEEKLY_INTERVENTIONS_PER_WEEK)
+        : WEEKLY_INTERVENTIONS_PER_WEEK,
     bugRisk: typeof raw.bugRisk === 'number' ? clamp(raw.bugRisk, 0.03, 0.65) : 0.22,
-    speed: raw.speed === 2 || raw.speed === 4 ? raw.speed : 1,
+    speed: 1,
     cash: typeof raw.cash === 'number' ? raw.cash : cfg.startingCash,
     customers: businesses.reduce((s, b) => s + b.customers, 0),
     reputation: activeBiz.reputation,
@@ -755,6 +779,7 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     pendingAward: raw.pendingAward ?? null,
     pendingAnnualUnlock: raw.pendingAnnualUnlock ?? null,
     pendingIpoReview: raw.pendingIpoReview ?? null,
+    pendingWeeklyReport: raw.pendingWeeklyReport ?? null,
     eventQueue: Array.isArray(raw.eventQueue) ? raw.eventQueue : [],
     lastSavedAt: typeof raw.lastSavedAt === 'number' ? raw.lastSavedAt : Date.now(),
     totalRevenueAccum: typeof raw.totalRevenueAccum === 'number' ? raw.totalRevenueAccum : 0,
@@ -874,9 +899,10 @@ export function createInitialGameState(
     companyName: finalCompanyName,
     founderName: founder.name,
     month: 1,
+    week: 1,
     phase: 'decision',
     monthElapsedSec: 0,
-    devInterventionsLeft: 2,
+    devInterventionsLeft: WEEKLY_INTERVENTIONS_PER_WEEK,
     bugRisk: 0.22,
     speed: 1,
     cash: cfg.startingCash + bonusCash,
@@ -927,6 +953,7 @@ export function createInitialGameState(
     pendingAward: null,
     pendingAnnualUnlock: null,
     pendingIpoReview: null,
+    pendingWeeklyReport: null,
     eventQueue: [],
     lastSavedAt: Date.now(),
     totalRevenueAccum: 0,
@@ -1482,19 +1509,19 @@ export function startProject(
       )
     : active.members;
 
-  const shouldLaunch = params.launchDevImmediately !== false;
   const nextBase = updateActiveBusiness(
     {
       ...state,
       cash: Math.max(0, state.cash - upfrontCost),
+      phase: 'decision',
       activeModal: null,
       tutorialStep: state.tutorialStep === 0 ? 1 : state.tutorialStep,
       recentLog: [
         params.deathMarch
-          ? `【${active.name}】「${finalName}」をデスマーチ体制で企画！（品質UP・忠誠度低下注意）`
+          ? `【${active.name}】「${finalName}」をデスマーチ体制で企画！（目安3〜4週・忠誠度低下注意）`
           : isRenewal
-            ? `【${active.name}】「${finalName}」をリニューアル企画！（完了時に鮮度100%へ回復）`
-            : `【${active.name}】「${finalName}」を企画しました！`,
+            ? `【${active.name}】「${finalName}」をリニューアル企画！（目安約4週・完了時に鮮度100%へ回復）`
+            : `【${active.name}】「${finalName}」を企画しました！（目安約4週・「次の週へ」で開発進行）`,
         ...state.recentLog.slice(0, 14),
       ],
     },
@@ -1505,19 +1532,44 @@ export function startProject(
     }),
   );
 
-  return shouldLaunch ? beginDevelopmentPhase(nextBase) : nextBase;
+  // Compute baseline bugRisk right when project is queued so weekly interventions work immediately
+  const computedBugRisk = computeCompanyBugRisk(nextBase, 0);
+  return {
+    ...nextBase,
+    bugRisk: computedBugRisk,
+  };
 }
 
-export function beginDevelopmentPhase(state: GameState, rng: RngFn = Math.random): GameState {
-  if (!canStartDevelopmentPhase(state)) return state;
+function computeCompanyBugRisk(state: GameState, directorBugRiskDelta = 0): number {
+  const allMembers = state.businesses.flatMap((b) => b.members);
+  const allProjects = state.businesses.flatMap((b) => b.activeProjects);
+  const avgFatigue =
+    allMembers.reduce((sum, m) => sum + m.fatigue, 0) / Math.max(1, allMembers.length);
+  const hasDeathMarch = allProjects.some((p) => p.deathMarch);
+  const hasPerfectionist = allMembers.some(
+    (m) => m.personality === 'perfectionist' && m.restingMonths === 0,
+  );
+  let bugRisk = 0.2 + (avgFatigue / 100) * 0.16 + directorBugRiskDelta;
+  if (hasDeathMarch) bugRisk += 0.14;
+  if (hasPerfectionist) bugRisk -= 0.08;
+  return clamp(Math.round(bugRisk * 100) / 100, 0.05, 0.6);
+}
 
-  // Execute autonomous management for every actively delegated business with no manual project queued
+/**
+ * Executes autonomous monthly management for every actively delegated business
+ * that does not yet have an active project and hasn't run its director pass this month.
+ */
+export function runDelegatedDirectorsForMonth(
+  state: GameState,
+  rng: RngFn = Math.random,
+): { nextState: GameState; directorLogs: string[]; directorBugRiskDelta: number } {
   let workingState = state;
   let directorBugRiskDelta = 0;
   const directorLogs: string[] = [];
 
   for (const biz of workingState.businesses) {
     if (!isBusinessDelegatedActive(biz) || biz.activeProjects.length > 0) continue;
+    if (biz.directorAutoRanMonth === workingState.month) continue;
 
     const availA = getAvailableAxisA(workingState, biz.type);
     const availB = getAvailableAxisB(workingState, biz.type);
@@ -1539,11 +1591,18 @@ export function beginDevelopmentPhase(state: GameState, rng: RngFn = Math.random
       ? [...workingState.recruitedIds, autoRes.hiredCandidateId]
       : workingState.recruitedIds;
 
+    const updatedBizWithMark: BusinessUnit = {
+      ...autoRes.updatedBiz,
+      directorAutoRanMonth: workingState.month,
+    };
+
     workingState = syncActiveBusinessMirrors({
       ...workingState,
       cash: Math.max(0, workingState.cash - autoRes.cashSpent),
       recruitedIds: nextRecruited,
-      businesses: workingState.businesses.map((b) => (b.id === biz.id ? autoRes.updatedBiz : b)),
+      businesses: workingState.businesses.map((b) =>
+        b.id === biz.id ? updatedBizWithMark : b,
+      ),
     });
 
     directorLogs.push(
@@ -1551,32 +1610,27 @@ export function beginDevelopmentPhase(state: GameState, rng: RngFn = Math.random
     );
   }
 
+  return { nextState: workingState, directorLogs, directorBugRiskDelta };
+}
+
+export function beginDevelopmentPhase(state: GameState, rng: RngFn = Math.random): GameState {
+  if (!canStartDevelopmentPhase(state)) return state;
+
+  const { nextState: workingState, directorLogs, directorBugRiskDelta } =
+    runDelegatedDirectorsForMonth(state, rng);
+
   if (!hasAnyQueuedProject(workingState)) return workingState;
 
-  const allMembers = workingState.businesses.flatMap((b) => b.members);
-  const allProjects = workingState.businesses.flatMap((b) => b.activeProjects);
-
-  const avgFatigue =
-    allMembers.reduce((sum, m) => sum + m.fatigue, 0) / Math.max(1, allMembers.length);
-  const hasDeathMarch = allProjects.some((p) => p.deathMarch);
-  const hasPerfectionist = allMembers.some(
-    (m) => m.personality === 'perfectionist' && m.restingMonths === 0,
-  );
-
-  let bugRisk = 0.2 + (avgFatigue / 100) * 0.16 + directorBugRiskDelta;
-  if (hasDeathMarch) bugRisk += 0.14;
-  if (hasPerfectionist) bugRisk -= 0.08;
-  bugRisk = clamp(Math.round(bugRisk * 100) / 100, 0.05, 0.6);
+  const bugRisk = computeCompanyBugRisk(workingState, directorBugRiskDelta);
 
   return {
     ...workingState,
-    phase: 'developing',
+    phase: 'decision',
     monthElapsedSec: 0,
-    devInterventionsLeft: 2,
     bugRisk,
     activeModal: null,
     recentLog: [
-      `${workingState.month}ヶ月目の開発フェーズ開始！（バグ発生リスク ${Math.round(bugRisk * 100)}%）`,
+      `${workingState.month}ヶ月目の開発準備完了！（バグ発生リスク ${Math.round(bugRisk * 100)}%）`,
       ...directorLogs,
       ...workingState.recentLog.slice(0, 14),
     ].slice(0, 18),
@@ -1584,7 +1638,7 @@ export function beginDevelopmentPhase(state: GameState, rng: RngFn = Math.random
 }
 
 export function useDevIntervention(state: GameState, kind: 'snack' | 'bugfix'): GameState {
-  if (state.phase !== 'developing' || state.devInterventionsLeft <= 0) return state;
+  if (!hasAnyQueuedProject(state) || state.devInterventionsLeft <= 0) return state;
 
   if (kind === 'snack') {
     const cost = 15;
@@ -1603,7 +1657,7 @@ export function useDevIntervention(state: GameState, kind: 'snack' | 'bugfix'): 
       devInterventionsLeft: state.devInterventionsLeft - 1,
       businesses: nextBusinesses,
       recentLog: [
-        '【介入】全社メンバーに差し入れ！（資金-15万・全員疲労回復・忠誠度+3）',
+        '【週次介入】全社メンバーに差し入れ！（資金-15万・全員疲労回復・忠誠度+3）',
         ...state.recentLog.slice(0, 14),
       ],
     });
@@ -1614,7 +1668,7 @@ export function useDevIntervention(state: GameState, kind: 'snack' | 'bugfix'): 
     ...biz,
     activeProjects: biz.activeProjects.map((p) => ({
       ...p,
-      progress: Math.max(5, p.progress - 10),
+      progress: Math.max(0, p.progress - 10),
       qualityScore: p.qualityScore + 6,
     })),
   }));
@@ -1622,28 +1676,17 @@ export function useDevIntervention(state: GameState, kind: 'snack' | 'bugfix'): 
     ...state,
     devInterventionsLeft: state.devInterventionsLeft - 1,
     bugRisk: clamp(Math.round((state.bugRisk - 0.18) * 100) / 100, 0.03, 0.65),
-    monthElapsedSec: Math.max(0, state.monthElapsedSec - 4.5),
     businesses: nextBusinesses,
     recentLog: [
-      '【介入】バグ即修正を実施！（進捗-10%・品質+6・バグ事故率大幅ダウン）',
+      '【週次介入】バグ即修正を実施！（進捗-10%・品質+6・バグ事故率大幅ダウン）',
       ...state.recentLog.slice(0, 14),
     ],
   });
 }
 
 export function skipDevelopmentPhase(state: GameState, rng: RngFn = Math.random): GameState {
-  if (state.phase !== 'developing') return state;
-  const devDuration = getDevPhaseDurationSec(state);
-  const remainingSimSec = Math.max(0.5, devDuration - state.monthElapsedSec + 1);
-  const current = syncActiveBusinessMirrors({
-    ...state,
-    businesses: state.businesses.map((biz) => ({
-      ...biz,
-      activeProjects: biz.activeProjects.map((p) => ({ ...p, midEventTriggered: true })),
-    })),
-    activeModal: null,
-  });
-  return advanceSimulation(current, remainingSimSec / current.speed, rng);
+  // Turn-based bridge: advances through the remainder of the month (up to 4 weeks)
+  return advanceFourWeeks(state, rng);
 }
 
 function getAssignedMembers(biz: BusinessUnit, project: ActiveProject): Member[] {
@@ -2213,7 +2256,12 @@ function pickAnnualAward(state: GameState): AwardResult {
   };
 }
 
-export function processMonthlySettlement(state: GameState, rng: RngFn = Math.random): GameState {
+export function processMonthlySettlement(
+  state: GameState,
+  rng: RngFn = Math.random,
+  options?: { fromWeeklyEngine?: boolean },
+): GameState {
+  const fromWeeklyEngine = Boolean(options?.fromWeeklyEngine);
   const isGrowthOrHigher =
     state.stage === 'growth' || state.stage === 'expansion' || state.stage === 'exit';
 
@@ -2248,7 +2296,16 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
   for (const biz of state.businesses) {
     const cfg = COMPANY_TYPES[biz.type];
     const fixed = getBusinessFixedCost(biz, state);
-    const recurringRevenue = estimateBusinessRecurringRevenue(biz, state);
+    const hasWeeklyAccrual =
+      fromWeeklyEngine ||
+      (biz.weeklyAccruedRecurringRev ?? 0) > 0 ||
+      (biz.weeklyAccruedImmediateCash ?? 0) > 0 ||
+      (biz.weeklyAccruedNewAR ?? 0) > 0 ||
+      (biz.weeklyAccruedAdCost ?? 0) > 0;
+
+    const recurringRevenue = hasWeeklyAccrual
+      ? Math.round(biz.weeklyAccruedRecurringRev ?? 0)
+      : estimateBusinessRecurringRevenue(biz, state);
     const thisMonthProducts = biz.products.filter((p) => p.releaseMonth === state.month);
     const productRevenue = thisMonthProducts.reduce((sum, p) => sum + p.initialRevenue, 0);
     const revenue = recurringRevenue + productRevenue;
@@ -2261,15 +2318,28 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
       0,
     );
     const productNewAR = productRevenue - productImmediateCash;
-    const recurringImmediateCash = Math.round(recurringRevenue * (1 - arRatio));
-    const recurringNewAR = recurringRevenue - recurringImmediateCash;
+    const recurringImmediateCash = hasWeeklyAccrual
+      ? Math.round(biz.weeklyAccruedImmediateCash ?? 0)
+      : Math.round(recurringRevenue * (1 - arRatio));
+    const recurringNewAR = hasWeeklyAccrual
+      ? Math.round(biz.weeklyAccruedNewAR ?? 0)
+      : recurringRevenue - recurringImmediateCash;
     const newReceivable = productNewAR + recurringNewAR;
 
-    const businessProfit = revenue - cogs - fixed.total;
+    const actualAdCost = hasWeeklyAccrual
+      ? Math.round(biz.weeklyAccruedAdCost ?? 0)
+      : fixed.adCost;
+    const effectiveFixedTotal = fixed.laborCost + actualAdCost + fixed.rent;
+
+    const businessProfit = revenue - cogs - effectiveFixedTotal;
     // Cash change over the entire month = businessProfit + receivableCollected - newReceivable
     const bizCashChange = businessProfit + receivableCollected - newReceivable;
-    // Cash delta left to apply at settlement (productImmediateCash was already added at release)
-    const bizEndMonthCashDelta = receivableCollected + recurringImmediateCash - cogs - fixed.total;
+    // Cash delta left to apply at settlement:
+    // - productImmediateCash was already added at release
+    // - when coming from weekly ticks, recurringImmediateCash and actualAdCost already hit cash during Weeks 1..4
+    const bizEndMonthCashDelta = hasWeeklyAccrual
+      ? receivableCollected - cogs - fixed.laborCost - fixed.rent
+      : receivableCollected + recurringImmediateCash - cogs - effectiveFixedTotal;
 
     // Market share & rivals
     let nextCompetitors = biz.competitors;
@@ -2334,16 +2404,19 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     const referralBonus = mediaRef.perBusinessReferrals[biz.id] ?? 0;
     const brandOrganic =
       brand.customerMult > 1 ? Math.round(biz.customers * (brand.customerMult - 1) * 0.25) : 0;
-    const retainedCustomers = Math.max(
-      0,
-      Math.round(
-        biz.customers * (1 - churnRate * 0.35) +
-          organicGrowth +
-          referralBonus +
-          brandOrganic -
-          rivalBaseDrain,
-      ),
-    );
+    // If weekly ticks already applied organic/brand/churn across Weeks 1..4, only apply monthly-only synergy & rival drain
+    const retainedCustomers = fromWeeklyEngine
+      ? Math.max(0, Math.round(biz.customers + referralBonus - rivalBaseDrain))
+      : Math.max(
+          0,
+          Math.round(
+            biz.customers * (1 - churnRate * 0.35) +
+              organicGrowth +
+              referralBonus +
+              brandOrganic -
+              rivalBaseDrain,
+          ),
+        );
 
     // Members monthly fatigue, loyalty & onboarding countdown update
     const updatedMembers = biz.members.map((m) => {
@@ -2406,7 +2479,7 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
     totalBaseSalaries += fixed.baseSalaries;
     totalSocialInsurance += fixed.socialInsurance;
     totalLaborCost += fixed.laborCost;
-    totalAdCost += fixed.adCost;
+    totalAdCost += actualAdCost;
     totalRent += fixed.rent;
     totalOperatingProfit += businessProfit;
     totalReceivableCollected += receivableCollected;
@@ -2425,7 +2498,7 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
       baseSalaries: fixed.baseSalaries,
       socialInsurance: fixed.socialInsurance,
       laborCost: fixed.laborCost,
-      adCost: fixed.adCost,
+      adCost: actualAdCost,
       rent: fixed.rent,
       businessProfit,
       receivableCollected,
@@ -2454,6 +2527,12 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
       lastMonthRevenue: revenue,
       lastMonthProfit: businessProfit,
       lastMonthCashFlow: bizCashChange,
+      weeklyAccruedRecurringRev: 0,
+      weeklyAccruedImmediateCash: 0,
+      weeklyAccruedNewAR: 0,
+      weeklyAccruedAdCost: 0,
+      weeklyAccruedCustomerDelta: 0,
+      directorAutoRanMonth: undefined,
     });
   }
 
@@ -2737,9 +2816,10 @@ export function processMonthlySettlement(state: GameState, rng: RngFn = Math.ran
   const preApprovalState: GameState = syncActiveBusinessMirrors({
     ...state,
     month: nextMonth,
+    week: 1,
     phase: 'decision',
     monthElapsedSec: 0,
-    devInterventionsLeft: 2,
+    devInterventionsLeft: WEEKLY_INTERVENTIONS_PER_WEEK,
     bugRisk: 0.22,
     cash: cashAfterBonus,
     fame,
@@ -2831,132 +2911,532 @@ export function pickRandomEvent(state: GameState, isDevEvent: boolean, rng: RngF
   return candidates[Math.floor(rng() * candidates.length)];
 }
 
-export function advanceSimulation(
-  state: GameState,
-  realDeltaSec: number,
-  rng: RngFn = Math.random,
-): GameState {
-  if (realDeltaSec <= 0) return state;
-  if (state.phase !== 'developing') return state;
-  if (state.activeModal !== null) return state;
+/**
+ * Estimates weekly development progress percentage (~25%/week baseline = ~4 weeks to complete).
+ */
+export function calculateWeeklyProjectProgress(
+  biz: BusinessUnit,
+  proj: ActiveProject,
+): { weeklyProgress: number; avgSpeed: number; avgSkill: number } {
+  const team = getAssignedMembers(biz, proj);
+  const avgSpeed =
+    team.reduce((sum, m) => {
+      const pm = PERSONALITY_META[m.personality];
+      const fatigueFactor = m.fatigue >= 80 ? 0.55 : m.fatigue >= 55 ? 0.78 : 1.0;
+      const loyaltyFactor = m.loyalty <= 30 ? 0.78 : 1.0;
+      const onboardFactor = getMemberEffectiveMultiplier(m);
+      return sum + m.speed * pm.speedBonus * fatigueFactor * loyaltyFactor * onboardFactor;
+    }, 0) / Math.max(1, team.length);
 
-  const simSec = realDeltaSec * state.speed;
-  const devDuration = getDevPhaseDurationSec(state);
-  const fastModeScale = DEV_PHASE_DURATION_SEC / devDuration;
+  const avgSkill =
+    team.reduce((sum, m) => {
+      const pm = PERSONALITY_META[m.personality];
+      const fatigueFactor = m.fatigue >= 80 ? 0.65 : m.fatigue >= 55 ? 0.85 : 1.0;
+      const onboardFactor = getMemberEffectiveMultiplier(m);
+      return sum + m.skill * pm.qualityBonus * fatigueFactor * onboardFactor;
+    }, 0) / Math.max(1, team.length);
 
-  let nextState: GameState = {
+  const crunchBoost = proj.deathMarch ? 1.25 : 1.0;
+  const teamFactor = team.length >= 3 ? 1.12 : team.length === 2 ? 1.04 : 0.96;
+  const weeklyProgress = clamp(Math.round((21 + avgSpeed * 0.13) * teamFactor * crunchBoost), 16, 42);
+  return { weeklyProgress, avgSpeed, avgSkill };
+}
+
+export function estimateProjectWeeksRemaining(biz: BusinessUnit, proj: ActiveProject): number {
+  const remaining = Math.max(0, 100 - proj.progress);
+  if (remaining <= 0) return 0;
+  const { weeklyProgress } = calculateWeeklyProjectProgress(biz, proj);
+  return Math.max(1, Math.ceil(remaining / Math.max(1, weeklyProgress)));
+}
+
+/**
+ * Core Turn-Based Weekly Tick: advances the company by exactly 1 week.
+ * - Runs delegated directors once per month if idle
+ * - Books weekly recurring revenue (with AR split), weekly ad cost, and weekly customer delta
+ * - Advances active projects (~25%/week => ~4 weeks) and releases at 100%
+ * - Rolls weekly events/dilemmas
+ * - Resets weekly field intervention count to 1
+ * - Connects seamlessly to processMonthlySettlement at Week 4 (Month-End)
+ */
+export function advanceWeek(state: GameState, rng: RngFn = Math.random): GameState {
+  if (state.activeModal === 'gameover') return state;
+
+  const currentMonth = state.month;
+  const currentWeek: 1 | 2 | 3 | 4 =
+    state.week === 1 || state.week === 2 || state.week === 3 || state.week === 4 ? state.week : 1;
+  const isWeek4 = currentWeek === 4;
+
+  // Clear modal transient state from previous turn if advancing programmatically
+  let workingState: GameState = {
     ...state,
-    monthElapsedSec: state.monthElapsedSec + simSec,
+    phase: 'decision',
+    activeModal: null,
+    pendingWeeklyReport: null,
+    eventQueue: state.eventQueue.filter((m) => m !== 'weekly_report'),
   };
 
-  const completedPairs: { bizId: string; proj: ActiveProject }[] = [];
+  const weekEvents: string[] = [];
+
+  // 1. Delegated Business Directors auto-management (runs once per month when idle)
+  const dirPass = runDelegatedDirectorsForMonth(workingState, rng);
+  workingState = dirPass.nextState;
+  if (dirPass.directorLogs.length > 0) {
+    weekEvents.push(...dirPass.directorLogs);
+    workingState = {
+      ...workingState,
+      bugRisk: computeCompanyBugRisk(workingState, dirPass.directorBugRiskDelta),
+      recentLog: [...dirPass.directorLogs, ...workingState.recentLog].slice(0, 18),
+    };
+  }
+
+  // 2. Weekly Recurring Revenue, Weekly Ad Cost & Weekly Customer Delta per business
+  const brand = getCompanyBrandMetrics(workingState);
+  let totalWeeklyRevenue = 0;
+  let totalWeeklyAdCost = 0;
+  let totalWeeklyImmediateCash = 0;
+  let totalWeeklyNewAR = 0;
+  let totalWeeklyCustomerDelta = 0;
+  const businessLines: WeeklyBusinessLine[] = [];
+
+  const cashBeforeWeeklyOps = workingState.cash;
+  const businessesAfterWeeklyOps = workingState.businesses.map((biz) => {
+    const estMonthlyRecurring = estimateBusinessRecurringRevenue(biz, workingState);
+    const weeklyRecurringRev = Math.round(estMonthlyRecurring / 4);
+    const arRatio = RECEIVABLE_RATIOS[biz.type];
+    const weeklyImmediateCash = Math.round(weeklyRecurringRev * (1 - arRatio));
+    const weeklyNewAR = weeklyRecurringRev - weeklyImmediateCash;
+
+    const adPlan = AD_PLANS.find((a) => a.id === biz.adPlanId) ?? AD_PLANS[0];
+    const accruedAd = Math.round(biz.weeklyAccruedAdCost ?? 0);
+    const weeklyAdCost = isWeek4
+      ? Math.max(0, adPlan.monthlyCost - accruedAd)
+      : Math.round(adPlan.monthlyCost / 4);
+
+    // Weekly customer movement (~1/4 of monthly organic + brand - churn)
+    const churnRate = clamp((100 - biz.retentionRate) / 100, 0.03, 0.45);
+    const weeklyChurn = Math.round((biz.customers * churnRate * 0.35) / 4);
+    const weeklyOrganic = biz.reputation >= 3.8 ? Math.round((biz.customers * 0.06) / 4) : 0;
+    const weeklyBrandOrganic =
+      brand.customerMult > 1 ? Math.round((biz.customers * (brand.customerMult - 1) * 0.25) / 4) : 0;
+    const nextCustomers = Math.max(0, biz.customers + weeklyOrganic + weeklyBrandOrganic - weeklyChurn);
+    const custDelta = nextCustomers - biz.customers;
+
+    totalWeeklyRevenue += weeklyRecurringRev;
+    totalWeeklyAdCost += weeklyAdCost;
+    totalWeeklyImmediateCash += weeklyImmediateCash;
+    totalWeeklyNewAR += weeklyNewAR;
+    totalWeeklyCustomerDelta += custDelta;
+
+    businessLines.push({
+      businessId: biz.id,
+      businessName: biz.name,
+      businessType: biz.type,
+      weeklyRevenue: weeklyRecurringRev,
+      weeklyAdCost,
+      customerDelta: custDelta,
+      customersAfter: nextCustomers,
+    });
+
+    return {
+      ...biz,
+      customers: nextCustomers,
+      weeklyAccruedRecurringRev: Math.round((biz.weeklyAccruedRecurringRev ?? 0) + weeklyRecurringRev),
+      weeklyAccruedImmediateCash: Math.round(
+        (biz.weeklyAccruedImmediateCash ?? 0) + weeklyImmediateCash,
+      ),
+      weeklyAccruedNewAR: Math.round((biz.weeklyAccruedNewAR ?? 0) + weeklyNewAR),
+      weeklyAccruedAdCost: accruedAd + weeklyAdCost,
+      weeklyAccruedCustomerDelta: Math.round((biz.weeklyAccruedCustomerDelta ?? 0) + custDelta),
+    };
+  });
+
+  workingState = syncActiveBusinessMirrors({
+    ...workingState,
+    cash: Math.round(workingState.cash + totalWeeklyImmediateCash - totalWeeklyAdCost),
+    businesses: businessesAfterWeeklyOps,
+  });
+
+  // 3. Weekly Development Progress (~25%/week => ~4 weeks to 100%)
+  const completedPairs: { bizId: string; bizName: string; proj: ActiveProject }[] = [];
+  const projectProgress: WeeklyProjectProgressItem[] = [];
   let triggeredDevEvent: GameEvent | null = null;
 
-  const updatedBusinesses = nextState.businesses.map((biz) => {
+  const businessesAfterDev = workingState.businesses.map((biz) => {
     if (biz.activeProjects.length === 0) return biz;
-    const updatedProjects: ActiveProject[] = [];
+    const remainingProjects: ActiveProject[] = [];
 
     for (const proj of biz.activeProjects) {
-      const team = getAssignedMembers(biz, proj);
-      const avgSpeed =
-        team.reduce((sum, m) => {
-          const pm = PERSONALITY_META[m.personality];
-          const fatigueFactor = m.fatigue >= 80 ? 0.55 : m.fatigue >= 55 ? 0.78 : 1.0;
-          const loyaltyFactor = m.loyalty <= 30 ? 0.78 : 1.0;
-          const onboardFactor = getMemberEffectiveMultiplier(m);
-          return sum + m.speed * pm.speedBonus * fatigueFactor * loyaltyFactor * onboardFactor;
-        }, 0) / Math.max(1, team.length);
-
-      const avgSkill =
-        team.reduce((sum, m) => {
-          const pm = PERSONALITY_META[m.personality];
-          const fatigueFactor = m.fatigue >= 80 ? 0.65 : m.fatigue >= 55 ? 0.85 : 1.0;
-          const onboardFactor = getMemberEffectiveMultiplier(m);
-          return sum + m.skill * pm.qualityBonus * fatigueFactor * onboardFactor;
-        }, 0) / Math.max(1, team.length);
-
-      const crunchBoost = proj.deathMarch ? 1.25 : 1.0;
-      const progressPerSec =
-        (1.65 + avgSpeed / 65) *
-        (team.length >= 3 ? 1.15 : team.length === 2 ? 1.06 : 0.96) *
-        crunchBoost *
-        fastModeScale;
-      const deltaProg = progressPerSec * simSec;
-      const newProg = Math.min(100, proj.progress + deltaProg);
+      const prevProgress = Math.round(proj.progress);
+      const { weeklyProgress, avgSpeed, avgSkill } = calculateWeeklyProjectProgress(biz, proj);
+      const deltaProg = Math.min(100 - proj.progress, weeklyProgress);
+      const nextProgress = Math.min(100, proj.progress + deltaProg);
 
       const qualityGain = (avgSkill / 110) * deltaProg * 0.75;
       const appealGain = ((avgSkill * 0.5 + avgSpeed * 0.5) / 110) * deltaProg * 0.72;
 
       const updated: ActiveProject = {
         ...proj,
-        progress: newProg,
+        progress: nextProgress,
         qualityScore: proj.qualityScore + qualityGain,
         appealScore: proj.appealScore + appealGain,
       };
 
-      // Check the mid-dev event against the progress the project crossed this tick
-      // (not just where it landed), so a large tick can't jump past the event window.
-      let eventFiredHere = false;
+      const completed = updated.progress >= 100;
+      projectProgress.push({
+        businessId: biz.id,
+        businessName: biz.name,
+        projectName: proj.name,
+        prevProgress,
+        nextProgress: Math.round(nextProgress),
+        deltaProgress: Math.round(nextProgress) - prevProgress,
+        completed,
+        isRenewal: proj.isRenewal,
+      });
+
+      // Mid-development event check around 48..99%
       if (
+        !completed &&
         !updated.midEventTriggered &&
         updated.progress >= 48 &&
-        proj.progress < 96 &&
         !triggeredDevEvent
       ) {
         updated.midEventTriggered = true;
-        if (rng() < 0.85) {
-          triggeredDevEvent = pickRandomEvent(nextState, true, rng);
-          eventFiredHere = true;
+        if (rng() < 0.65) {
+          const rolled = pickRandomEvent(workingState, true, rng);
+          if (isBusinessDelegatedActive(biz) && isMinorEventForDirector(rolled, biz, workingState)) {
+            weekEvents.push(`【現場対応】${biz.name}の部長が「${rolled.title}」を現場判断で処理しました。`);
+          } else {
+            triggeredDevEvent = rolled;
+          }
         }
       }
 
-      // If the event fired on the same tick the project would finish, hold the project
-      // just short of release so the event's quality/progress effects still apply to it.
-      if (eventFiredHere && updated.progress >= 100 && nextState.monthElapsedSec < devDuration) {
-        updatedProjects.push({ ...updated, progress: 99.5 });
-        continue;
-      }
-
-      if (updated.progress >= 100 || nextState.monthElapsedSec >= devDuration) {
-        completedPairs.push({ bizId: biz.id, proj: { ...updated, progress: 100 } });
+      if (completed) {
+        completedPairs.push({ bizId: biz.id, bizName: biz.name, proj: { ...updated, progress: 100 } });
       } else {
-        updatedProjects.push(updated);
+        remainingProjects.push(updated);
       }
     }
 
     return {
       ...biz,
-      activeProjects: updatedProjects,
+      activeProjects: remainingProjects,
     };
   });
 
-  nextState = syncActiveBusinessMirrors({
-    ...nextState,
-    businesses: updatedBusinesses,
+  workingState = syncActiveBusinessMirrors({
+    ...workingState,
+    businesses: businessesAfterDev,
   });
 
-  const resolvedDevEvent = triggeredDevEvent as GameEvent | null;
-  // Show the dev event first; any releases/settlement this tick queue up behind it.
-  if (resolvedDevEvent) {
-    nextState = {
-      ...nextState,
-      pendingEvent: resolvedDevEvent,
-      seenEvents: [...nextState.seenEvents.slice(-25), resolvedDevEvent.id],
-      activeModal: 'event',
-    };
-  }
-
+  // 4. Complete 100% releases immediately
+  const releasedNames: string[] = [];
   for (const done of completedPairs) {
-    const res = completeProjectRelease(nextState, done.proj, rng, done.bizId);
-    nextState = res.nextState;
+    const res = completeProjectRelease(workingState, done.proj, rng, done.bizId);
+    workingState = res.nextState;
+    releasedNames.push(res.released.name);
+    totalWeeklyRevenue += res.released.initialRevenue;
+    totalWeeklyCustomerDelta += res.released.newCustomers;
+
+    const bizLine = businessLines.find((l) => l.businessId === done.bizId);
+    if (bizLine) {
+      bizLine.weeklyRevenue += res.released.initialRevenue;
+      bizLine.customerDelta += res.released.newCustomers;
+      const updatedBiz = workingState.businesses.find((b) => b.id === done.bizId);
+      if (updatedBiz) bizLine.customersAfter = updatedBiz.customers;
+    }
+
+    weekEvents.push(
+      `【リリース完了】${done.bizName}「${res.released.name}」（評価★${res.released.rating.toFixed(1)}・初動売上+${res.released.initialRevenue}万・新規+${res.released.newCustomers}）`,
+    );
   }
 
-  const devDurationEnd = getDevPhaseDurationSec(nextState);
-  if (!hasAnyQueuedProject(nextState) || nextState.monthElapsedSec >= devDurationEnd) {
-    nextState = processMonthlySettlement(nextState, rng);
+  // 5. Weekly non-dev event roll (if no dev event fired and no release just happened)
+  if (!triggeredDevEvent && !workingState.pendingEvent && completedPairs.length === 0) {
+    if (rng() < 0.16) {
+      const rolled = pickRandomEvent(workingState, false, rng);
+      const activeBiz = getActiveBusiness(workingState);
+      if (isBusinessDelegatedActive(activeBiz) && isMinorEventForDirector(rolled, activeBiz, workingState)) {
+        weekEvents.push(`【現場対応】${activeBiz.name}の部長が「${rolled.title}」を自律対応しました。`);
+      } else {
+        triggeredDevEvent = rolled;
+      }
+    }
   }
 
-  return nextState;
+  const resolvedWeeklyEvent = triggeredDevEvent as GameEvent | null;
+  if (resolvedWeeklyEvent) {
+    workingState = {
+      ...workingState,
+      pendingEvent: resolvedWeeklyEvent,
+      seenEvents: [...workingState.seenEvents.slice(-25), resolvedWeeklyEvent.id],
+    };
+    weekEvents.push(`【イベント発生】${resolvedWeeklyEvent.title}（判断が必要です）`);
+  }
+
+  const netCashDeltaThisWeek = Math.round(workingState.cash - cashBeforeWeeklyOps);
+
+  // 6. Mid-month cash exhaustion check (if not Week 4, since Week 4 runs full settlement bankruptcy check)
+  if (!isWeek4 && workingState.cash <= 0) {
+    return syncActiveBusinessMirrors({
+      ...workingState,
+      phase: 'decision',
+      devInterventionsLeft: WEEKLY_INTERVENTIONS_PER_WEEK,
+      activeModal: 'gameover',
+      eventQueue: [],
+      pendingWeeklyReport: null,
+      recentLog: [
+        '週次運転資金（広告費等）の支払いで現金が尽きました…倒産（ゲームオーバー）',
+        ...workingState.recentLog.slice(0, 15),
+      ],
+    });
+  }
+
+  // 7. Advance Week OR run Week 4 Month-End Settlement
+  const prevApprovalsCount = workingState.approvalQueue.length;
+  let finalState: GameState;
+  const followUpQueue: ActiveModal[] = [];
+
+  if (!isWeek4) {
+    const nextWeek = (currentWeek + 1) as 1 | 2 | 3 | 4;
+    if (releasedNames.length > 0 && workingState.pendingRelease) followUpQueue.push('release');
+    if (resolvedWeeklyEvent && workingState.pendingEvent) followUpQueue.push('event');
+
+    finalState = syncActiveBusinessMirrors({
+      ...workingState,
+      week: nextWeek,
+      phase: 'decision',
+      monthElapsedSec: 0,
+      devInterventionsLeft: WEEKLY_INTERVENTIONS_PER_WEEK,
+    });
+  } else {
+    // Week 4 (Month-End): connect seamlessly to existing Monthly Settlement!
+    const settled = processMonthlySettlement(
+      {
+        ...workingState,
+        activeModal: null,
+        eventQueue: [],
+      },
+      rng,
+      { fromWeeklyEngine: true },
+    );
+
+    if (settled.activeModal === 'gameover') {
+      return settled;
+    }
+
+    if (settled.approvalQueue.length > prevApprovalsCount) {
+      const newest = settled.approvalQueue[0];
+      if (newest) {
+        weekEvents.push(
+          newest.kind === 'company_crisis'
+            ? `【全社危機発生】${newest.title}（決裁キューへ登録）`
+            : `【決裁起案】${newest.title}`,
+        );
+      }
+    }
+
+    if (releasedNames.length > 0 && settled.pendingRelease) followUpQueue.push('release');
+    if (resolvedWeeklyEvent && settled.pendingEvent) followUpQueue.push('event');
+
+    // Append settlement & all monthly follow-up modals cleanly without duplicates
+    const monthlyModals: ActiveModal[] = [];
+    if (settled.activeModal) monthlyModals.push(settled.activeModal);
+    for (const m of settled.eventQueue) {
+      if (m) monthlyModals.push(m);
+    }
+    for (const m of monthlyModals) {
+      if (!followUpQueue.includes(m)) followUpQueue.push(m);
+    }
+
+    finalState = settled;
+  }
+
+  const weeklyReport: WeeklyReport = {
+    month: currentMonth,
+    startWeek: currentWeek,
+    endWeek: currentWeek,
+    weeksAdvanced: 1,
+    isMonthEnd: isWeek4,
+    stopReason: null,
+    totalRevenue: totalWeeklyRevenue,
+    totalAdCost: totalWeeklyAdCost,
+    totalImmediateCashIn: totalWeeklyImmediateCash,
+    totalNewReceivable: totalWeeklyNewAR,
+    netCashDelta: netCashDeltaThisWeek,
+    totalCustomerDelta: totalWeeklyCustomerDelta,
+    businessLines,
+    projectProgress,
+    events: weekEvents,
+    releasedNames,
+    pendingApprovalCount: finalState.approvalQueue.length,
+    hasTriggeredEvent: Boolean(resolvedWeeklyEvent || finalState.pendingEvent),
+  };
+
+  return {
+    ...finalState,
+    phase: 'decision',
+    devInterventionsLeft: WEEKLY_INTERVENTIONS_PER_WEEK,
+    pendingWeeklyReport: weeklyReport,
+    activeModal: 'weekly_report',
+    eventQueue: followUpQueue,
+  };
+}
+
+/**
+ * Batch-advances up to 4 weeks (through Month-End W4), halting immediately whenever
+ * player judgment is needed: Product Release (100%), Pending Approval / Company Crisis,
+ * Interactive Event / Dilemma, Bankruptcy, or Month-End Settlement.
+ */
+export function advanceFourWeeks(state: GameState, rng: RngFn = Math.random): GameState {
+  if (state.activeModal === 'gameover') return state;
+
+  const startMonth = state.month;
+  const startWeek =
+    state.week === 1 || state.week === 2 || state.week === 3 || state.week === 4 ? state.week : 1;
+  const maxSteps = Math.max(1, 5 - startWeek);
+
+  let current = state;
+  let weeksAdvanced = 0;
+  let endWeek = startWeek;
+  let stopReason: string | null = null;
+  let isMonthEnd = false;
+
+  let aggRevenue = 0;
+  let aggAdCost = 0;
+  let aggImmediateCash = 0;
+  let aggNewAR = 0;
+  let aggNetCash = 0;
+  let aggCustomerDelta = 0;
+  const bizLineMap = new Map<string, WeeklyBusinessLine>();
+  const projMap = new Map<string, WeeklyProjectProgressItem>();
+  const aggEvents: string[] = [];
+  const aggReleased: string[] = [];
+
+  for (let step = 0; step < maxSteps; step++) {
+    const prevApprovalCount = current.approvalQueue.length;
+    const prevCrisisCount = current.approvalQueue.filter((a) => a.kind === 'company_crisis').length;
+    const prevReleaseId = current.pendingRelease?.id ?? null;
+
+    const next = advanceWeek(current, rng);
+    weeksAdvanced += 1;
+
+    if (next.activeModal === 'gameover') {
+      return next;
+    }
+
+    const rep = next.pendingWeeklyReport;
+    if (rep) {
+      endWeek = rep.endWeek;
+      isMonthEnd = rep.isMonthEnd;
+      aggRevenue += rep.totalRevenue;
+      aggAdCost += rep.totalAdCost;
+      aggImmediateCash += rep.totalImmediateCashIn;
+      aggNewAR += rep.totalNewReceivable;
+      aggNetCash += rep.netCashDelta;
+      aggCustomerDelta += rep.totalCustomerDelta;
+
+      for (const line of rep.businessLines) {
+        const existing = bizLineMap.get(line.businessId);
+        if (!existing) {
+          bizLineMap.set(line.businessId, { ...line });
+        } else {
+          existing.weeklyRevenue += line.weeklyRevenue;
+          existing.weeklyAdCost += line.weeklyAdCost;
+          existing.customerDelta += line.customerDelta;
+          existing.customersAfter = line.customersAfter;
+        }
+      }
+
+      for (const p of rep.projectProgress) {
+        const key = `${p.businessId}::${p.projectName}`;
+        const existing = projMap.get(key);
+        if (!existing) {
+          projMap.set(key, { ...p });
+        } else {
+          existing.nextProgress = p.nextProgress;
+          existing.deltaProgress = existing.nextProgress - existing.prevProgress;
+          existing.completed = existing.completed || p.completed;
+        }
+      }
+
+      for (const ev of rep.events) {
+        aggEvents.push(weeksAdvanced > 1 || maxSteps > 1 ? `[W${rep.endWeek}] ${ev}` : ev);
+      }
+      aggReleased.push(...rep.releasedNames);
+    }
+
+    current = next;
+
+    const nextCrisisCount = next.approvalQueue.filter((a) => a.kind === 'company_crisis').length;
+    const hasNewCrisis = nextCrisisCount > prevCrisisCount;
+    const hasNewApproval = next.approvalQueue.length > prevApprovalCount;
+    const hasNewRelease =
+      Boolean(next.pendingRelease && next.pendingRelease.id !== prevReleaseId) ||
+      Boolean(rep && rep.releasedNames.length > 0);
+    const hasInteractiveEvent = Boolean(next.pendingEvent);
+
+    if (hasNewCrisis) {
+      stopReason = `第${endWeek}週で停止：全社危機が発生しました（決裁対応が必要です）`;
+      break;
+    }
+    if (hasNewApproval) {
+      stopReason = `第${endWeek}週で停止：新たな決裁案件が発生しました`;
+      break;
+    }
+    if (hasNewRelease) {
+      stopReason = isMonthEnd
+        ? null
+        : `第${endWeek}週で停止：商品リリースが完了しました`;
+      break;
+    }
+    if (hasInteractiveEvent) {
+      stopReason = isMonthEnd
+        ? null
+        : `第${endWeek}週で停止：判断が必要なイベントが発生しました`;
+      break;
+    }
+    if (isMonthEnd) {
+      break;
+    }
+  }
+
+  const combinedReport: WeeklyReport = {
+    month: startMonth,
+    startWeek,
+    endWeek,
+    weeksAdvanced,
+    isMonthEnd,
+    stopReason,
+    totalRevenue: aggRevenue,
+    totalAdCost: aggAdCost,
+    totalImmediateCashIn: aggImmediateCash,
+    totalNewReceivable: aggNewAR,
+    netCashDelta: aggNetCash,
+    totalCustomerDelta: aggCustomerDelta,
+    businessLines: Array.from(bizLineMap.values()),
+    projectProgress: Array.from(projMap.values()),
+    events: aggEvents,
+    releasedNames: aggReleased,
+    pendingApprovalCount: current.approvalQueue.length,
+    hasTriggeredEvent: Boolean(current.pendingEvent),
+  };
+
+  return {
+    ...current,
+    pendingWeeklyReport: combinedReport,
+    activeModal: 'weekly_report',
+  };
+}
+
+export function advanceSimulation(
+  state: GameState,
+  _realDeltaSec: number,
+  _rng: RngFn = Math.random,
+): GameState {
+  // Realtime automatic progression is disabled in turn-based mode.
+  // Time only advances when the player triggers advanceWeek / advanceFourWeeks.
+  return state;
 }
 
 export function resolveEventChoice(
@@ -3163,6 +3643,7 @@ export function closeCurrentModal(state: GameState): GameState {
     pendingAward: state.activeModal === 'award' ? null : state.pendingAward,
     pendingAnnualUnlock: state.activeModal === 'annual_unlock' ? null : state.pendingAnnualUnlock,
     pendingIpoReview: state.activeModal === 'ipo_review' ? null : state.pendingIpoReview,
+    pendingWeeklyReport: state.activeModal === 'weekly_report' ? null : state.pendingWeeklyReport,
     activeModal: nextQueued ?? null,
     eventQueue: restQueue,
   };
@@ -3708,11 +4189,6 @@ export function buildCarryOverFromState(
   };
 }
 
-/**
- * Carry-over after bankruptcy: keep what the player *learned* (discovered combos
- * and achievements) so a failed run still feeds the next one, but grant no new
- * cash/fame bonus — those stay a reward for clearing.
- */
 export function buildCarryOverAfterGameOver(
   state: GameState,
   existing?: NewGamePlusCarryOver | null,
@@ -3729,28 +4205,12 @@ export function buildCarryOverAfterGameOver(
 export function applyOfflineTimeCompensation(
   state: GameState,
   nowMs: number,
-  rng: RngFn = Math.random,
+  _rng: RngFn = Math.random,
 ): GameState {
-  if (state.phase !== 'developing' || state.activeModal !== null) {
-    return { ...state, lastSavedAt: nowMs };
-  }
-  const elapsedSec = Math.max(0, (nowMs - state.lastSavedAt) / 1000);
-  if (elapsedSec < 1) {
-    return { ...state, lastSavedAt: nowMs };
-  }
-  const maxRealSec = getDevPhaseDurationSec(state) / state.speed;
-  const cappedSec = Math.min(elapsedSec, maxRealSec);
-
-  let current = state;
-  let remaining = cappedSec;
-  while (remaining > 0 && current.phase === 'developing' && current.activeModal === null) {
-    const step = Math.min(remaining, 1.5);
-    current = advanceSimulation(current, step, rng);
-    remaining -= step;
-  }
-
+  // Turn-based mode: time NEVER advances automatically while offline or on reload
   return {
-    ...current,
+    ...state,
+    phase: 'decision',
     lastSavedAt: nowMs,
   };
 }
@@ -3766,16 +4226,6 @@ export function getNextGuideAction(state: GameState): {
   const year = getGameYear(state.month);
   const lowLoyalty = active.members.find((m) => !m.isFounder && m.loyalty <= 35 && m.restingMonths === 0);
   const tiredMember = active.members.find((m) => !m.isFounder && m.fatigue >= 72 && m.restingMonths === 0);
-
-  if (state.phase === 'developing') {
-    const proj = active.activeProjects[0] ?? state.businesses.flatMap((b) => b.activeProjects)[0];
-    return {
-      text: proj
-        ? `開発中「${proj.name}」(${Math.round(proj.progress)}%) 介入残り${state.devInterventionsLeft}回`
-        : '開発進行中！介入ボタンや倍速を活用しよう',
-      targetDock: null,
-    };
-  }
 
   // Decision Phase (clock paused) — Priority: ① Unresolved Approvals (Crisis first) ② Cash / Debt ③ Loyalty ④ Freshness ⑤ New Biz ⑥ Plan
   if (state.approvalQueue.length > 0) {
@@ -3847,18 +4297,18 @@ export function getNextGuideAction(state: GameState): {
       );
       if (manualNeedPlan) {
         return {
-          text: `手動事業「${manualNeedPlan.name}」の企画、または委任事業だけで開発スタート！`,
+          text: `手動事業「${manualNeedPlan.name}」を企画するか、「次の週へ」で進行しよう`,
           targetDock: 'plan',
         };
       }
       return {
-        text: '全事業が部長委任中！開発スタートで今月を自動進行できます',
-        targetDock: 'approval',
+        text: '全事業が部長委任中！「次の週へ」または「4週」で自動経営を進めよう',
+        targetDock: null,
       };
     }
     if (active.products.length === 0 && state.businesses.length === 1) {
       return {
-        text: `${active.name}で最初の企画を決めて開発スタート！`,
+        text: `${active.name}で最初の企画を決めて「次の週へ」で開発しよう！`,
         targetDock: 'plan',
       };
     }
@@ -3870,7 +4320,7 @@ export function getNextGuideAction(state: GameState): {
       };
     }
     return {
-      text: `${year}年目の経営判断：${active.name}で企画を決めて開発開始！`,
+      text: `${year}年目の経営判断：${active.name}で企画を決めて週を進めよう`,
       targetDock: 'plan',
     };
   }
@@ -3887,9 +4337,19 @@ export function getNextGuideAction(state: GameState): {
       targetDock: 'recruit',
     };
   }
+  const activeProj = active.activeProjects[0] ?? state.businesses.flatMap((b) => b.activeProjects)[0];
+  if (activeProj) {
+    const ownerBiz =
+      state.businesses.find((b) => b.activeProjects.some((p) => p.id === activeProj.id)) ?? active;
+    const weeksLeft = estimateProjectWeeksRemaining(ownerBiz, activeProj);
+    return {
+      text: `開発中「${activeProj.name}」(${Math.round(activeProj.progress)}%・残約${weeksLeft}週) 下の「次の週へ」で進行`,
+      targetDock: null,
+    };
+  }
   return {
-    text: '準備完了！オフィス画面から開発スタート',
-    targetDock: 'plan',
+    text: '準備完了！下の「次の週へ」または「4週」で進めよう',
+    targetDock: null,
   };
 }
 

@@ -135,7 +135,7 @@ export function MenuHubModal({ state, onClose, onSelectDestination }: MenuHubMod
       id: 'settings',
       testId: 'menu-item-settings',
       label: '設定',
-      sub: '速度・音量・セーブ・タイトル',
+      sub: '音量・セーブ・タイトル',
       icon: <Settings className="w-5 h-5" />,
     },
   ];
