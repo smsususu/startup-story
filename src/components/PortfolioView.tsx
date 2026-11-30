@@ -1,4 +1,11 @@
-import { ClipboardCheck, Lock, PlusCircle, TrendingUp } from 'lucide-react';
+import { Briefcase, ClipboardCheck, Lock, PlusCircle, TrendingUp } from 'lucide-react';
+import {
+  ACQUISITION_UNLOCK_YEAR,
+  canAcquireAnyBusiness,
+  getAcquisitionEconomyMeta,
+  getAcquisitionPrice,
+  getIntegrationStatus,
+} from '../game/acquisition';
 import {
   BUSINESS_UNIT_NAMES,
   BUSINESS_UNLOCK_YEARS,
@@ -11,6 +18,7 @@ import {
   calculateBusinessValuation,
   calculateValuation,
   getBusinessMaturity,
+  getGameYear,
   getMaxBusinessCount,
   getNextBusinessLaunchCost,
   getNextBusinessUnlockYear,
@@ -31,6 +39,7 @@ interface PortfolioViewProps {
   onClose: () => void;
   onSelectBusiness: (businessId: string) => void;
   onLaunchBusiness: (type: CompanyTypeId) => void;
+  onRequestAcquisition?: (candidateId: string) => void;
   onOpenApproval: () => void;
 }
 
@@ -39,6 +48,7 @@ export function PortfolioView({
   onClose,
   onSelectBusiness,
   onLaunchBusiness,
+  onRequestAcquisition,
   onOpenApproval,
 }: PortfolioViewProps) {
   const maxBiz = getMaxBusinessCount(state);
@@ -48,11 +58,16 @@ export function PortfolioView({
   const totalValuation = calculateValuation(state);
   const totalAR = getTotalAccountsReceivable(state);
   const totalDebt = getTotalDebt(state);
-  const econMeta = ECONOMY_CYCLE_META[state.economyCycle?.phase ?? 'normal'];
+  const ecoPhase = state.economyCycle?.phase ?? 'normal';
+  const econMeta = ECONOMY_CYCLE_META[ecoPhase];
+  const maEcoMeta = getAcquisitionEconomyMeta(ecoPhase);
   const mediaRef = getMediaReferralPreview(state);
   const brand = getCompanyBrandMetrics(state);
   const canOpenSlot = state.businesses.length < maxBiz && unopened.length > 0;
   const isDecision = state.phase === 'decision';
+  const currentYear = getGameYear(state.month);
+  const maEligibility = canAcquireAnyBusiness(state);
+  const maCandidates = state.acquisitionMarket ?? [];
 
   return (
     <ModalFrame
@@ -175,6 +190,7 @@ export function PortfolioView({
             const dirMember = getBusinessDirectorMember(biz);
             const mat = getBusinessMaturity(state, biz.id);
             const bizFresh = getBusinessFreshness(biz);
+            const pmi = getIntegrationStatus(biz);
 
             return (
               <button
@@ -199,6 +215,11 @@ export function PortfolioView({
                     </span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {biz.acquiredViaMa && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-extrabold bg-indigo-100 text-indigo-900 border border-indigo-600">
+                        M&A
+                      </span>
+                    )}
                     {hasQueued && (
                       <span className="px-1.5 py-0.5 text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-600">
                         企画済
@@ -211,6 +232,20 @@ export function PortfolioView({
                     )}
                   </div>
                 </div>
+
+                {pmi.active && (
+                  <div
+                    data-testid={`pmi-badge-${biz.type}`}
+                    className={`px-2 py-1 rounded border text-[11px] font-bold ${
+                      pmi.hasDirector
+                        ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                        : 'bg-amber-50 border-amber-500 text-amber-950'
+                    }`}
+                  >
+                    <div>{pmi.label}</div>
+                    <div className="text-[10px] font-normal mt-0.5">{pmi.detail}</div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-4 gap-1.5 text-center">
                   <div className="p-1 bg-white border border-stone-200 rounded">
@@ -272,6 +307,192 @@ export function PortfolioView({
               </button>
             );
           })}
+        </div>
+
+        {/* Acquisition Market (M&A) Section */}
+        <div
+          data-testid="acquisition-market-section"
+          className="pixel-panel p-3 rounded-lg bg-[#fdfbf7] flex flex-col gap-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[14px] font-extrabold text-[#1e1b18]">
+              <Briefcase className="w-4 h-4 text-indigo-700" />
+              買収市場（M&A）
+            </div>
+            <span
+              data-testid="ma-economy-badge"
+              className={`px-1.5 py-0.5 text-[10px] font-extrabold border border-[#1e1b18] rounded ${
+                maEcoMeta.tone === 'bargain'
+                  ? 'bg-emerald-200 text-emerald-950'
+                  : maEcoMeta.tone === 'premium'
+                    ? 'bg-rose-100 text-rose-950'
+                    : 'bg-stone-100 text-stone-800'
+              }`}
+            >
+              {maEcoMeta.shortLabel}
+            </span>
+          </div>
+
+          <div className="text-[11px] text-stone-700 leading-snug">
+            他社の小規模事業や売却部門を、顧客・社員ごと自社事業として買収できます（任意要素・買収なしでもIPO審査突破可）。大支出のため<strong>必ず社長決裁キュー経由</strong>で実行します。
+          </div>
+
+          {currentYear < ACQUISITION_UNLOCK_YEAR ? (
+            <div
+              data-testid="ma-locked-year"
+              className="p-2.5 bg-stone-100 border border-stone-300 rounded text-[12px] text-stone-700 flex items-start gap-2"
+            >
+              <Lock className="w-4 h-4 shrink-0 mt-0.5 text-stone-500" />
+              <div>
+                <div className="font-bold text-[#1e1b18]">
+                  買収市場は {ACQUISITION_UNLOCK_YEAR}年目 から開放されます（現在 {currentYear}年目）
+                </div>
+                <div className="text-[11px] mt-0.5">
+                  3年目以降、事業枠（最大{MAX_BUSINESSES}枠）に空きがある間は未保有業種の買収候補が定期的に提示されます。
+                </div>
+              </div>
+            </div>
+          ) : !maEligibility.ok ? (
+            <div
+              data-testid="ma-slots-full"
+              className="p-2.5 bg-stone-100 border border-stone-300 rounded text-[12px] text-stone-700 font-bold"
+            >
+              {maEligibility.reason}
+            </div>
+          ) : maCandidates.length === 0 ? (
+            <div className="p-2.5 bg-stone-50 border border-stone-300 rounded text-[12px] text-stone-700">
+              現在提示されている買収案件はありません。次の月次決算タイミングで新たな候補（1〜3件）が届きます。
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <div
+                className={`px-2 py-1.5 rounded border text-[11px] font-bold ${
+                  maEcoMeta.tone === 'bargain'
+                    ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                    : maEcoMeta.tone === 'premium'
+                      ? 'bg-amber-50 border-amber-400 text-amber-950'
+                      : 'bg-stone-50 border-stone-300 text-stone-700'
+                }`}
+              >
+                相場メモ：{maEcoMeta.note}（枠 {state.businesses.length}/{MAX_BUSINESSES}）
+              </div>
+
+              {maCandidates.map((cand) => {
+                const cfg = COMPANY_TYPES[cand.type];
+                const price = getAcquisitionPrice(cand, ecoPhase);
+                const alreadyQueued = state.approvalQueue.some(
+                  (item) =>
+                    item.kind === 'acquisition' &&
+                    item.options.some((opt) => opt.acquisitionOffer?.candidate.id === cand.id),
+                );
+                const hasEnoughCash = state.cash >= price;
+
+                return (
+                  <div
+                    key={cand.id}
+                    data-testid={`ma-candidate-${cand.type}`}
+                    className="p-2.5 bg-white border-2 border-[#1e1b18] rounded-md flex flex-col gap-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className="px-1.5 py-0.5 text-[10px] font-extrabold text-white border border-[#1e1b18]"
+                            style={{ backgroundColor: cfg.accentColor }}
+                          >
+                            {BUSINESS_UNIT_NAMES[cand.type]}
+                          </span>
+                          <span className="text-[10px] font-bold text-stone-600">
+                            {cand.originLabel}
+                          </span>
+                        </div>
+                        <div className="text-[14px] font-extrabold text-[#1e1b18] mt-1">
+                          {cand.targetName}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-[10px] text-stone-500">買収価格</div>
+                        <div
+                          data-testid={`ma-price-${cand.type}`}
+                          className="font-num text-[15px] font-extrabold text-indigo-900"
+                        >
+                          {price.toLocaleString()}万円
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1 text-center">
+                      <div className="p-1 bg-stone-50 border border-stone-200 rounded">
+                        <div className="text-[10px] text-stone-500 truncate">{cfg.customerLabel}</div>
+                        <div className="font-num text-[12px] font-bold text-[#1e1b18]">
+                          {cand.customers.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="p-1 bg-stone-50 border border-stone-200 rounded">
+                        <div className="text-[10px] text-stone-500">評判</div>
+                        <div className="font-num text-[12px] font-bold text-[#1e1b18]">
+                          ★{cand.reputation.toFixed(1)}
+                        </div>
+                      </div>
+                      <div className="p-1 bg-stone-50 border border-stone-200 rounded">
+                        <div className="text-[10px] text-stone-500">月商目安</div>
+                        <div className="font-num text-[12px] font-bold text-emerald-800">
+                          約{cand.estimatedMonthlyRevenue.toLocaleString()}万
+                        </div>
+                      </div>
+                      <div className="p-1 bg-stone-50 border border-stone-200 rounded">
+                        <div className="text-[10px] text-stone-500">引継社員</div>
+                        <div className="font-num text-[12px] font-bold text-[#1e1b18]">
+                          {cand.members.length}名
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-stone-600 leading-snug flex flex-col gap-0.5">
+                      <div>
+                        価格補足：<strong className="text-[#1e1b18]">{maEcoMeta.shortLabel}</strong>
+                        （手元現金 {Math.round(state.cash).toLocaleString()}万）
+                      </div>
+                      <div>
+                        ※買収直後は{cand.integrationMonths}ヶ月の統合摩擦あり（買収直後から部長任命で安定化2倍速）
+                      </div>
+                    </div>
+
+                    {alreadyQueued ? (
+                      <button
+                        type="button"
+                        data-testid={`ma-open-approval-${cand.type}`}
+                        onClick={onOpenApproval}
+                        className="pixel-btn min-h-[38px] px-3 rounded bg-amber-300 text-[#1e1b18] text-[12px] font-extrabold"
+                      >
+                        決裁キュー起案済み（決裁画面で確認・承認）
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`request-ma-${cand.type}`}
+                        disabled={!isDecision}
+                        onClick={() => onRequestAcquisition?.(cand.id)}
+                        className={`pixel-btn min-h-[38px] px-3 rounded text-[12px] font-extrabold ${
+                          !isDecision
+                            ? 'bg-stone-300 text-stone-600'
+                            : hasEnoughCash
+                              ? 'bg-indigo-700 hover:bg-indigo-800 text-white'
+                              : 'bg-stone-200 hover:bg-stone-300 text-[#1e1b18]'
+                        }`}
+                      >
+                        {!isDecision
+                          ? '判断フェーズで決裁起案可'
+                          : hasEnoughCash
+                            ? `買収を決裁に上げる（${price.toLocaleString()}万円）`
+                            : `決裁に上げて試算する（現在現金不足：あと${(price - Math.round(state.cash)).toLocaleString()}万）`}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Launch New Business Section */}

@@ -14,10 +14,12 @@ import {
   UserCheck,
   UserMinus,
 } from 'lucide-react';
+import { canAcquireCandidate, getIntegrationStatus } from '../../game/acquisition';
 import {
   BUSINESS_UNIT_NAMES,
   BUSINESS_UNLOCK_YEARS,
   COMPANY_TYPES,
+  MAX_BUSINESSES,
   RECEIVABLE_DESC,
 } from '../../game/data/companyTypes';
 import {
@@ -215,32 +217,113 @@ export function ApprovalQueueModal({
                     </span>
                   </div>
                   <p className="text-[12px] text-stone-700 leading-relaxed">{item.description}</p>
+                  {item.kind === 'acquisition' && item.acquisitionPreview && (() => {
+                    const prev = item.acquisitionPreview;
+                    const cfg = COMPANY_TYPES[prev.type];
+                    const cashAfter = Math.round(state.cash) - prev.price;
+                    return (
+                      <div
+                        data-testid="acquisition-approval-preview"
+                        className="p-2.5 bg-indigo-50/80 border border-indigo-400 rounded-md flex flex-col gap-1.5 text-[11px]"
+                      >
+                        <div className="font-extrabold text-indigo-950">
+                          買収試算（{BUSINESS_UNIT_NAMES[prev.type]} · {prev.originLabel}）
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5 text-center">
+                          <div className="p-1 bg-white border border-indigo-200 rounded">
+                            <div className="text-[10px] text-stone-500">買収価格</div>
+                            <div className="font-num font-extrabold text-[13px] text-indigo-950">
+                              {prev.price.toLocaleString()}万
+                            </div>
+                          </div>
+                          <div className="p-1 bg-white border border-indigo-200 rounded">
+                            <div className="text-[10px] text-stone-500">手元現金</div>
+                            <div className="font-num font-extrabold text-[13px] text-[#1e1b18]">
+                              {Math.round(state.cash).toLocaleString()}万
+                            </div>
+                          </div>
+                          <div className="p-1 bg-white border border-indigo-200 rounded">
+                            <div className="text-[10px] text-stone-500">買収後残現金</div>
+                            <div
+                              className={`font-num font-extrabold text-[13px] ${
+                                cashAfter < 0 ? 'text-red-700' : 'text-emerald-700'
+                              }`}
+                            >
+                              {cashAfter.toLocaleString()}万
+                            </div>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5 text-center">
+                          <div className="p-1 bg-white border border-stone-200 rounded">
+                            <div className="text-[10px] text-stone-500">見込み{cfg.customerLabel}</div>
+                            <div className="font-num font-bold text-[12px] text-[#1e1b18]">
+                              +{prev.customers.toLocaleString()}{cfg.customerUnit}
+                            </div>
+                          </div>
+                          <div className="p-1 bg-white border border-stone-200 rounded">
+                            <div className="text-[10px] text-stone-500">見込み月商</div>
+                            <div className="font-num font-bold text-[12px] text-emerald-800">
+                              約{prev.estimatedMonthlyRevenue.toLocaleString()}万
+                            </div>
+                          </div>
+                          <div className="p-1 bg-white border border-stone-200 rounded">
+                            <div className="text-[10px] text-stone-500">引継社員 / 評判</div>
+                            <div className="font-num font-bold text-[12px] text-[#1e1b18]">
+                              {prev.memberCount}名 · ★{prev.reputation.toFixed(1)}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-indigo-950 font-bold">
+                          相場連動：{prev.economyPriceNote}
+                        </div>
+                        <div className="text-stone-700">
+                          ※統合直後は{prev.integrationMonths}ヶ月の摩擦期間あり（買収直後から部長任命で2倍速安定化）
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div className="flex flex-col gap-1.5 pt-1">
                     {item.options.map((opt) => {
                       const needCash = opt.cashDelta && opt.cashDelta < 0 ? Math.abs(opt.cashDelta) : 0;
                       const unaffordable = needCash > state.cash;
+                      const maCheck = opt.acquisitionOffer
+                        ? canAcquireCandidate(state, opt.acquisitionOffer.candidate)
+                        : { ok: true };
+                      const maBlocked = Boolean(opt.acquisitionOffer && !maCheck.ok);
+                      const disabled = unaffordable || maBlocked;
+                      const disabledReason = maBlocked
+                        ? state.businesses.length >= MAX_BUSINESSES
+                          ? '（事業枠満杯）'
+                          : '（買収不可）'
+                        : unaffordable
+                          ? '（現金不足）'
+                          : '';
                       return (
                         <button
                           key={opt.id}
                           type="button"
-                          disabled={unaffordable}
+                          disabled={disabled}
                           data-testid={`approval-opt-${opt.id}`}
                           onClick={() => onResolveApproval(item.id, opt.id)}
                           className={`pixel-btn w-full text-left p-2.5 rounded-lg transition-colors ${
-                            unaffordable
+                            disabled
                               ? 'bg-stone-200 text-stone-500'
-                              : opt.bankLoanOffer
+                              : opt.acquisitionOffer
                                 ? 'bg-indigo-100 hover:bg-indigo-200 text-indigo-950'
-                                : opt.cashDelta && opt.cashDelta < 0
-                                  ? 'bg-amber-100 hover:bg-amber-200 text-[#1e1b18]'
-                                  : 'bg-white hover:bg-stone-100 text-[#1e1b18]'
+                                : opt.bankLoanOffer
+                                  ? 'bg-indigo-100 hover:bg-indigo-200 text-indigo-950'
+                                  : opt.cashDelta && opt.cashDelta < 0
+                                    ? 'bg-amber-100 hover:bg-amber-200 text-[#1e1b18]'
+                                    : 'bg-white hover:bg-stone-100 text-[#1e1b18]'
                           }`}
                         >
                           <div className="text-[13px] font-extrabold">
                             {opt.label}
-                            {unaffordable ? '（現金不足）' : ''}
+                            {disabledReason}
                           </div>
-                          <div className="text-[11px] text-stone-700 mt-0.5">{opt.hint}</div>
+                          <div className="text-[11px] text-stone-700 mt-0.5">
+                            {maBlocked && maCheck.reason ? maCheck.reason : opt.hint}
+                          </div>
                         </button>
                       );
                     })}
@@ -287,7 +370,7 @@ export function ApprovalQueueModal({
         {tab === 'directors' && (
           <div className="flex flex-col gap-3">
             <div className="text-[11px] text-stone-700 bg-amber-50 border border-amber-400 rounded px-2.5 py-1.5 leading-snug">
-              成熟条件（運営12ヶ月以上・PMF規模の顧客＆月商）を満たした事業に部長を任命できます。委任事業は開発スタート時に予算上限内で自動実行されます。
+              成熟条件（運営12ヶ月以上・PMF規模の顧客＆月商）を満たした事業、または<strong>買収（M&A）で組み込んだ事業（即座に任命可）</strong>に部長を任命できます。買収事業の統合摩擦も部長任命で2倍速に安定化します。
             </div>
 
             {state.businesses.map((biz, idx) => {
@@ -295,6 +378,7 @@ export function ApprovalQueueModal({
               const maturity = getBusinessMaturity(state, biz.id);
               const dirMember = getBusinessDirectorMember(biz);
               const dirStats = dirMember ? getDirectorStats(dirMember) : null;
+              const pmi = getIntegrationStatus(biz);
               const isPicking = pickingBizId === biz.id;
               const candidates = isPicking ? getDirectorCandidates(state, biz.id) : [];
 
@@ -325,6 +409,18 @@ export function ApprovalQueueModal({
                         : '手動運営'}
                     </span>
                   </div>
+
+                  {pmi.active && (
+                    <div
+                      className={`px-2 py-1 rounded border text-[11px] font-bold ${
+                        pmi.hasDirector
+                          ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                          : 'bg-amber-50 border-amber-500 text-amber-950'
+                      }`}
+                    >
+                      {pmi.label} — {pmi.hasDirector ? '評判悪化を防止・安定化2倍速中' : '部長を任命すると安定化が2倍速に！'}
+                    </div>
+                  )}
 
                   {/* Appointed Director View */}
                   {dirMember && dirStats ? (
@@ -507,7 +603,11 @@ export function ApprovalQueueModal({
                           className="pixel-btn min-h-[40px] px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[13px] font-extrabold flex items-center justify-center gap-1.5"
                         >
                           <UserCheck className="w-4 h-4" />
-                          {isPicking ? '候補一覧を閉じる' : '成熟達成！事業部長を任命する'}
+                          {isPicking
+                            ? '候補一覧を閉じる'
+                            : biz.acquiredViaMa
+                              ? '買収事業！今すぐ事業部長を任命する'
+                              : '成熟達成！事業部長を任命する'}
                         </button>
                       )}
                     </div>

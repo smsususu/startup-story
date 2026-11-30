@@ -7,6 +7,7 @@ import {
   getBusinessDirectorMember,
   isBusinessDelegatedActive,
 } from '../game/directors';
+import { getIntegrationStatus } from '../game/acquisition';
 import {
   getActiveBusiness,
 } from '../game/engine';
@@ -612,8 +613,23 @@ export function OfficeCanvas({
         )}
 
         {/* Lightweight Top Floating Overlays (Only rendered when active) */}
-        {!demoMode && (state.migrationNotice || state.activeMilestone || activeDirectorMember) && (
+        {!demoMode && (state.migrationNotice || state.activeMilestone || activeDirectorMember || (activeBiz.integrationMonthsLeft ?? 0) > 0) && (
           <div className="absolute top-1.5 left-2 right-2 z-20 flex flex-col gap-1 pointer-events-none">
+            {(activeBiz.integrationMonthsLeft ?? 0) > 0 && (() => {
+              const pmi = getIntegrationStatus(activeBiz);
+              return (
+                <div
+                  data-testid="pmi-status-strip"
+                  className={`px-2.5 py-1 border-2 border-[#1e1b18] rounded text-[11px] font-extrabold shadow-[0_2px_0_#1e1b18] ${
+                    pmi.hasDirector
+                      ? 'bg-emerald-100/95 text-emerald-950'
+                      : 'bg-amber-100/95 text-amber-950'
+                  }`}
+                >
+                  {pmi.label}
+                </div>
+              );
+            })()}
             {state.migrationNotice && (
               <div
                 data-testid="migration-notice-banner"

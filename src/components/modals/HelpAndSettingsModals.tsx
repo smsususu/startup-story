@@ -42,6 +42,16 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           </p>
         </div>
 
+        <div
+          data-testid="help-ma-card"
+          className="p-2.5 bg-indigo-50 border border-indigo-400 rounded-lg text-[12px] text-indigo-950 leading-relaxed"
+        >
+          <div className="font-extrabold mb-0.5">買収市場（M&A）と統合摩擦（PMI）</div>
+          <p>
+            3年目以降、事業枠（最大4事業）に空きがあると「事業一覧」に未保有業種の買収候補が届きます。不況期は割安の買い時、好況期は割高になります。大支出のため必ず<strong>社長決裁キュー経由</strong>で実行され、買収直後の数ヶ月は統合摩擦で売上・評判が不安定になりますが、買収直後から事業部長を任命すると安定化が2倍速になります（買収なしでもIPO審査通過は可能です）。
+          </p>
+        </div>
+
         <div className="flex flex-col gap-1.5">
           {HOW_TO_PLAY_SECTIONS.map((sec) => (
             <div key={sec.title} className="p-2.5 bg-white border border-stone-300 rounded-lg">

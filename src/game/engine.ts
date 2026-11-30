@@ -102,6 +102,17 @@ import {
   getMediaReferralPreview,
   maybeCreateCompanyCrisisApproval,
 } from './synergyAndCrisis';
+import {
+  ACQUISITION_REFRESH_INTERVAL_MONTHS,
+  buildAcquiredBusinessUnit,
+  canAcquireAnyBusiness,
+  canAcquireCandidate,
+  generateAcquisitionMarket,
+  getAcquisitionEconomyMeta,
+  getAcquisitionPrice,
+  getIntegrationStatus,
+  sanitizeAcquisitionMarket,
+} from './acquisition';
 
 export const SAVE_VERSION = 8;
 export const WEEKLY_INTERVENTIONS_PER_WEEK = 1;
@@ -425,10 +436,17 @@ export function launchNewBusiness(state: GameState, type: CompanyTypeId): GameSt
     lastDirectorReport: null,
   };
 
+  const nextBusinesses = [...state.businesses, newBiz];
+  const nextMarket =
+    nextBusinesses.length >= MAX_BUSINESSES
+      ? []
+      : (state.acquisitionMarket ?? []).filter((c) => c.type !== type);
+
   let nextState: GameState = syncActiveBusinessMirrors({
     ...state,
     cash: state.cash - cost,
-    businesses: [...state.businesses, newBiz],
+    businesses: nextBusinesses,
+    acquisitionMarket: nextMarket,
     activeBusinessId: bizId,
     activeView: 'office',
     fame: state.fame + 20,
@@ -598,6 +616,17 @@ function sanitizeBusinessUnit(rawBiz: Partial<BusinessUnit>, idx: number, year: 
       typeof rawBiz.weeklyAccruedCustomerDelta === 'number' ? rawBiz.weeklyAccruedCustomerDelta : 0,
     directorAutoRanMonth:
       typeof rawBiz.directorAutoRanMonth === 'number' ? rawBiz.directorAutoRanMonth : undefined,
+    directorWeeklyActionWeek:
+      typeof rawBiz.directorWeeklyActionWeek === 'number' ? rawBiz.directorWeeklyActionWeek : undefined,
+    acquiredViaMa: Boolean(rawBiz.acquiredViaMa),
+    integrationMonthsLeft:
+      typeof rawBiz.integrationMonthsLeft === 'number' && !Number.isNaN(rawBiz.integrationMonthsLeft)
+        ? Math.max(0, Math.round(rawBiz.integrationMonthsLeft))
+        : 0,
+    integrationTotalMonths:
+      typeof rawBiz.integrationTotalMonths === 'number' && !Number.isNaN(rawBiz.integrationTotalMonths)
+        ? Math.max(0, Math.round(rawBiz.integrationTotalMonths))
+        : 0,
   };
 }
 
@@ -805,6 +834,18 @@ export function migrateGameState(raw: Partial<GameState>): GameState {
     lastApprovalGeneratedMonth:
       typeof raw.lastApprovalGeneratedMonth === 'number' ? raw.lastApprovalGeneratedMonth : -99,
     monthlyEventIds: Array.isArray(raw.monthlyEventIds) ? raw.monthlyEventIds : [],
+    acquisitionMarket:
+      raw.acquisitionMarket !== undefined
+        ? sanitizeAcquisitionMarket(raw.acquisitionMarket, { month, businesses })
+        : canAcquireAnyBusiness({ month, businesses }).ok
+          ? generateAcquisitionMarket({ month, businesses })
+          : [],
+    lastAcquisitionMarketRefreshMonth:
+      typeof raw.lastAcquisitionMarketRefreshMonth === 'number'
+        ? raw.lastAcquisitionMarketRefreshMonth
+        : raw.acquisitionMarket === undefined && canAcquireAnyBusiness({ month, businesses }).ok
+          ? month
+          : 0,
   };
 
   return syncActiveBusinessMirrors(migrated);
@@ -978,6 +1019,8 @@ export function createInitialGameState(
     pendingScandalNote: null,
     lastApprovalGeneratedMonth: -99,
     monthlyEventIds: [],
+    acquisitionMarket: [],
+    lastAcquisitionMarketRefreshMonth: 0,
   };
 
   return applyFameUnlocks(syncActiveBusinessMirrors(state));
@@ -1123,7 +1166,8 @@ export function estimateBusinessRecurringRevenue(
     rev = biz.customers * avgPrice * (0.35 + retFactor * 0.7) * repMult;
   }
 
-  return Math.round(rev * env.revenueMult * ecoRevMult * freshnessMult * overseasMult);
+  const pmiMult = getIntegrationStatus(biz).revenueMult;
+  return Math.round(rev * env.revenueMult * ecoRevMult * freshnessMult * overseasMult * pmiMult);
 }
 
 export function estimateRecurringMonthlyRevenue(state: GameState): number {
@@ -1433,6 +1477,98 @@ export function requestBankLoanApproval(state: GameState, offerId: string): Game
     approvalQueue: [item, ...state.approvalQueue].slice(0, 6),
     recentLog: [
       `【融資起案】${offer.lenderName}（${offer.amount.toLocaleString()}万・年${ratePct}%）を決裁キューへ送りました。`,
+      ...state.recentLog.slice(0, 15),
+    ],
+  };
+}
+
+export function refreshAcquisitionMarket(
+  state: GameState,
+  rng: RngFn = Math.random,
+): GameState {
+  if (!canAcquireAnyBusiness(state).ok) {
+    return {
+      ...state,
+      acquisitionMarket: [],
+    };
+  }
+  const generated = generateAcquisitionMarket(state, rng);
+  return {
+    ...state,
+    acquisitionMarket: generated,
+    lastAcquisitionMarketRefreshMonth: state.month,
+  };
+}
+
+export function requestAcquisitionApproval(state: GameState, candidateId: string): GameState {
+  const candidate = (state.acquisitionMarket ?? []).find((c) => c.id === candidateId);
+  if (!candidate) return state;
+
+  const eligibility = canAcquireCandidate(state, candidate);
+  if (!eligibility.ok) return state;
+
+  const alreadyQueued = state.approvalQueue.some(
+    (item) =>
+      item.kind === 'acquisition' &&
+      item.options.some((opt) => opt.acquisitionOffer?.candidate.id === candidateId),
+  );
+  if (alreadyQueued) return state;
+
+  const ecoPhase = state.economyCycle?.phase ?? 'normal';
+  const finalPrice = getAcquisitionPrice(candidate, ecoPhase);
+  const ecoMeta = getAcquisitionEconomyMeta(ecoPhase);
+  const cfg = COMPANY_TYPES[candidate.type];
+
+  const item: ApprovalQueueItem = {
+    id: `ma_appr_${candidate.id}_m${state.month}_${state.approvalQueue.length + 1}`,
+    kind: 'acquisition',
+    title: `【M&A買収】${candidate.targetName}（${finalPrice.toLocaleString()}万円）`,
+    description: `${candidate.originLabel}の「${BUSINESS_UNIT_NAMES[candidate.type]}」を買収し、顧客（${candidate.customers.toLocaleString()}${cfg.customerUnit}）と社員${candidate.members.length}名を自社へ組み込みます。買収直後は${candidate.integrationMonths}ヶ月の統合調整（PMI摩擦）が発生しますが、買収直後から事業部長を任命すると安定化が2倍速になります。`,
+    costAmount: finalPrice,
+    urgency: 'normal',
+    createdMonth: state.month,
+    reasonBadge: ecoPhase === 'recession' ? 'M&A買収・不況の買い時' : 'M&A買収決裁',
+    acquisitionPreview: {
+      targetName: candidate.targetName,
+      originLabel: candidate.originLabel,
+      type: candidate.type,
+      price: finalPrice,
+      customers: candidate.customers,
+      estimatedMonthlyRevenue: candidate.estimatedMonthlyRevenue,
+      reputation: candidate.reputation,
+      memberCount: candidate.members.length,
+      integrationMonths: candidate.integrationMonths,
+      economyPhase: ecoPhase,
+      economyPriceNote: ecoMeta.note,
+    },
+    options: [
+      {
+        id: `approve_ma_${candidate.id}`,
+        label: `買収を承認・実行する（-${finalPrice.toLocaleString()}万円）`,
+        hint: `獲得見込み：顧客+${candidate.customers.toLocaleString()}${cfg.customerUnit} / 月商目安 約${candidate.estimatedMonthlyRevenue.toLocaleString()}万 / 社員${candidate.members.length}名`,
+        cashDelta: -finalPrice,
+        acquisitionOffer: {
+          candidate,
+          finalPrice,
+          economyPhase: ecoPhase,
+          economyPriceNote: ecoMeta.note,
+        },
+        outcomeText: `「${candidate.targetName}」の買収が完了しました！顧客${candidate.customers.toLocaleString()}${cfg.customerUnit}と社員${candidate.members.length}名が自社に合流しました。統合摩擦を抑えるため、決裁・部長管理から即座に事業部長を任命できます。`,
+      },
+      {
+        id: `reject_ma_${candidate.id}`,
+        label: '今回は買収を見送る',
+        hint: '現金温存 / 買収なし',
+        outcomeText: `「${candidate.targetName}」の買収は見送り、手元資金を温存します。`,
+      },
+    ],
+  };
+
+  return {
+    ...state,
+    approvalQueue: [item, ...state.approvalQueue].slice(0, 6),
+    recentLog: [
+      `【M&A起案】「${candidate.targetName}」（${finalPrice.toLocaleString()}万・${ecoMeta.shortLabel}）を決裁キューへ送りました。`,
       ...state.recentLog.slice(0, 15),
     ],
   };
@@ -2586,6 +2722,25 @@ export function processMonthlySettlement(
     totalMonthlyCashChange += bizCashChange;
     totalEndMonthCashDelta += bizEndMonthCashDelta;
 
+    // Post-Merger Integration (PMI) friction step:
+    // Without a director: -1 month/mo & minor reputation wobble (-0.1)
+    // With a director appointed: -2 months/mo (2x faster) & no reputation wobble
+    const pmi = getIntegrationStatus(biz);
+    let nextReputation = biz.reputation;
+    let nextIntegrationLeft = biz.integrationMonthsLeft ?? 0;
+    if (pmi.active) {
+      nextIntegrationLeft = Math.max(0, pmi.monthsLeft - pmi.monthlyStep);
+      if (pmi.repPenaltyOnMonthEnd !== 0) {
+        nextReputation = Math.round(clamp(biz.reputation + pmi.repPenaltyOnMonthEnd, 1.0, 5.0) * 10) / 10;
+        logs.unshift(
+          `【統合摩擦・${biz.name}】買収後の文化摩擦により評判が ★${biz.reputation.toFixed(1)}→★${nextReputation.toFixed(1)} に揺らぎ（部長任命で安定化2倍速）`,
+        );
+      }
+      if (nextIntegrationLeft === 0) {
+        logs.unshift(`【統合完了・${biz.name}】買収事業の組織統合が完了し、通常稼働へ安定しました！`);
+      }
+    }
+
     businessPLs.push({
       businessId: biz.id,
       businessName: biz.name,
@@ -2604,7 +2759,7 @@ export function processMonthlySettlement(
       newReceivable,
       cashChange: bizCashChange,
       customers: retainedCustomers,
-      reputation: biz.reputation,
+      reputation: nextReputation,
       marketShare: nextMarketShare,
       mediaReferralCustomers: referralBonus,
       brandCustomerMult: brand.customerMult,
@@ -2613,6 +2768,7 @@ export function processMonthlySettlement(
     nextBusinesses.push({
       ...biz,
       customers: retainedCustomers,
+      reputation: nextReputation,
       members: updatedMembers,
       products: decayedProducts,
       competitors: nextCompetitors,
@@ -2633,6 +2789,7 @@ export function processMonthlySettlement(
       weeklyAccruedCustomerDelta: 0,
       directorAutoRanMonth: undefined,
       directorWeeklyActionWeek: undefined,
+      integrationMonthsLeft: nextIntegrationLeft,
     });
   }
 
@@ -2913,6 +3070,32 @@ export function processMonthlySettlement(
     }
   }
 
+  // Acquisition Market periodic refresh (Year 3+, open slots, every 3 months or when empty)
+  let nextAcquisitionMarket = sanitizeAcquisitionMarket(state.acquisitionMarket, {
+    month: nextMonth,
+    businesses: nextBusinesses,
+  }).filter((c) => c.expiresMonth >= nextMonth);
+  let nextLastMaRefresh = state.lastAcquisitionMarketRefreshMonth ?? 0;
+
+  if (!canAcquireAnyBusiness({ month: nextMonth, businesses: nextBusinesses }).ok) {
+    nextAcquisitionMarket = [];
+  } else if (
+    nextAcquisitionMarket.length === 0 ||
+    nextMonth - nextLastMaRefresh >= ACQUISITION_REFRESH_INTERVAL_MONTHS
+  ) {
+    nextAcquisitionMarket = generateAcquisitionMarket(
+      { month: nextMonth, businesses: nextBusinesses },
+      rng,
+    );
+    nextLastMaRefresh = nextMonth;
+    if (nextAcquisitionMarket.length > 0) {
+      const ecoShort = getAcquisitionEconomyMeta(nextEconomyCycle.phase).shortLabel;
+      logs.unshift(
+        `【買収市場更新】新規の買収候補${nextAcquisitionMarket.length}件が提示されました（${ecoShort}・事業一覧から確認）`,
+      );
+    }
+  }
+
   const preApprovalState: GameState = syncActiveBusinessMirrors({
     ...state,
     month: nextMonth,
@@ -2945,6 +3128,8 @@ export function processMonthlySettlement(
     pendingEvent,
     pendingScandalNote: null,
     monthlyEventIds: [],
+    acquisitionMarket: nextAcquisitionMarket,
+    lastAcquisitionMarketRefreshMonth: nextLastMaRefresh,
     totalRevenueAccum: state.totalRevenueAccum + totalRecurringRevenue,
     consecutiveProfitMonths: netProfitAfterInterest > 0 ? state.consecutiveProfitMonths + 1 : 0,
     activeModal: state.activeModal ?? 'settlement',
@@ -4186,10 +4371,34 @@ export function resolveApprovalItem(
     return state;
   }
 
+  // Guard acquisition eligibility again at approval time (slots / unowned type / cash)
+  if (option.acquisitionOffer) {
+    const offer = option.acquisitionOffer;
+    const check = canAcquireCandidate(state, offer.candidate);
+    if (!check.ok) {
+      return {
+        ...state,
+        approvalQueue: state.approvalQueue.filter((i) => i.id !== itemId),
+        lastApprovalOutcome: {
+          title: item.title,
+          outcomeText: `${check.reason ?? '買収条件を満たしていないため実行できませんでした。'}（現金の引き落としはありません）`,
+          deltas: [],
+        },
+        recentLog: [`【決裁見送り】${item.title}（${check.reason ?? '枠・条件不適合'}）`, ...state.recentLog.slice(0, 15)],
+      };
+    }
+    if (state.cash < offer.finalPrice) {
+      return state;
+    }
+  }
+
   let cash = state.cash;
   let fame = state.fame;
   let majorCampaignActive = state.majorCampaignActive;
   let bankLoans = [...(state.bankLoans ?? [])];
+  let acquisitionMarket = [...(state.acquisitionMarket ?? [])];
+  let nextApprovalQueue = state.approvalQueue.filter((i) => i.id !== itemId);
+  let acquiredBiz: BusinessUnit | null = null;
   const deltas: string[] = [];
 
   if (option.bankLoanOffer) {
@@ -4223,8 +4432,19 @@ export function resolveApprovalItem(
     majorCampaignActive = true;
   }
 
-  const nextBusinesses = state.businesses.map((b) => {
-    const affectsAll = !item.businessId;
+  if (option.acquisitionOffer) {
+    const offer = option.acquisitionOffer;
+    acquiredBiz = buildAcquiredBusinessUnit(offer.candidate, state);
+    fame += 35;
+    deltas.push(`新事業「${acquiredBiz.name}」を組み込み`);
+    deltas.push(
+      `顧客 +${acquiredBiz.customers.toLocaleString()}${COMPANY_TYPES[acquiredBiz.type].customerUnit} / 社員 +${acquiredBiz.members.length}名`,
+    );
+    deltas.push(`統合調整 残り${acquiredBiz.integrationMonthsLeft ?? 0}ヶ月（部長任命で2倍速）`);
+  }
+
+  let nextBusinesses = state.businesses.map((b) => {
+    const affectsAll = !item.businessId && !option.acquisitionOffer;
     const isTarget = item.businessId === b.id;
     if (!affectsAll && !isTarget) return b;
 
@@ -4278,6 +4498,23 @@ export function resolveApprovalItem(
     };
   });
 
+  if (acquiredBiz) {
+    nextBusinesses = [...nextBusinesses, acquiredBiz];
+    if (nextBusinesses.length >= MAX_BUSINESSES) {
+      acquisitionMarket = [];
+      nextApprovalQueue = nextApprovalQueue.filter((q) => q.kind !== 'acquisition');
+    } else {
+      acquisitionMarket = acquisitionMarket.filter(
+        (c) => c.id !== option.acquisitionOffer!.candidate.id && c.type !== acquiredBiz!.type,
+      );
+      nextApprovalQueue = nextApprovalQueue.filter(
+        (q) =>
+          q.kind !== 'acquisition' ||
+          q.acquisitionPreview?.type !== acquiredBiz!.type,
+      );
+    }
+  }
+
   if (option.reputationDelta) {
     deltas.push(`評判 ${option.reputationDelta > 0 ? '+' : ''}${option.reputationDelta.toFixed(2)}`);
   }
@@ -4297,21 +4534,33 @@ export function resolveApprovalItem(
     deltas.push('部長退任（手動へ切替）');
   }
 
-  return syncActiveBusinessMirrors({
+  let nextState = syncActiveBusinessMirrors({
     ...state,
     cash,
     fame,
     majorCampaignActive,
     bankLoans,
     businesses: nextBusinesses,
-    approvalQueue: state.approvalQueue.filter((i) => i.id !== itemId),
+    acquisitionMarket,
+    approvalQueue: nextApprovalQueue,
     lastApprovalOutcome: {
       title: item.title,
       outcomeText: option.outcomeText,
       deltas,
     },
-    recentLog: [`【決裁完了】${item.title} → ${option.label}`, ...state.recentLog.slice(0, 15)],
+    recentLog: [
+      acquiredBiz
+        ? `【M&A成立】「${acquiredBiz.name}」を買収し新事業として組み込みました！`
+        : `【決裁完了】${item.title} → ${option.label}`,
+      ...state.recentLog.slice(0, 15),
+    ],
   });
+
+  if (acquiredBiz) {
+    nextState = applyFameUnlocks(nextState);
+    nextState = evaluateStageAndAchievements(nextState);
+  }
+  return nextState;
 }
 
 export function dismissApprovalOutcome(state: GameState): GameState {

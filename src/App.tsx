@@ -59,6 +59,7 @@ import {
   hireCandidate,
   launchNewBusiness,
   migrateGameState,
+  requestAcquisitionApproval,
   requestBankLoanApproval,
   resolveApprovalItem,
   resolveEventChoice,
@@ -460,6 +461,15 @@ export default function App() {
     commitState((prev) => requestBankLoanApproval(prev, offerId));
   };
 
+  const handleRequestAcquisition = (candidateId: string) => {
+    sound.confirm();
+    commitState((prev) => ({
+      ...requestAcquisitionApproval(prev, candidateId),
+      activeView: 'office',
+      activeModal: 'approval',
+    }));
+  };
+
   const handleResolveEvent = (choice: EventChoice) => {
     sound.confirm();
     commitState((prev) => resolveEventChoice(prev, choice));
@@ -702,6 +712,7 @@ export default function App() {
                 onClose={handleCloseModal}
                 onSelectBusiness={handleSelectBusiness}
                 onLaunchBusiness={handleLaunchBusiness}
+                onRequestAcquisition={handleRequestAcquisition}
                 onOpenApproval={() => handleOpenModal('approval')}
               />
             )}

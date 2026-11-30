@@ -45,7 +45,10 @@ import {
   isAdPlanUnlocked,
   launchNewBusiness,
   migrateGameState,
+  estimateBusinessRecurringRevenue,
   processMonthlySettlement,
+  refreshAcquisitionMarket,
+  requestAcquisitionApproval,
   requestBankLoanApproval,
   resolveApprovalItem,
   resolveEventChoice,
@@ -60,6 +63,12 @@ import {
   updateDirectorSettings,
   useDevIntervention,
 } from './engine';
+import {
+  canAcquireAnyBusiness,
+  getAcquisitionEconomyMeta,
+  getAcquisitionPrice,
+  getIntegrationStatus,
+} from './acquisition';
 import {
   DIRECTOR_MATURITY_MIN_MONTHS,
   getDirectorCandidates,
@@ -3150,6 +3159,228 @@ test('Phase 6B 4: Default new startup begins as Media with synergy log & guide, 
   if (imported.ok) {
     assert.equal(imported.state.companyType, 'saas');
     assert.equal(imported.state.businesses[0].type, 'saas');
+  }
+});
+
+test('M&A 1: Acquisition candidates appear from Year 3 monthly settlement and require Approval Queue to acquire with customers & employees', () => {
+  // Year 1..2: market stays empty
+  const y1 = createInitialGameState('media', '買収検証社', 'ミナト', null, true);
+  const settledY2 = processMonthlySettlement({ ...y1, month: 14, cash: 8000 }, () => 0.5);
+  assert.equal((settledY2.acquisitionMarket ?? []).length, 0, 'Year 2 must NOT generate acquisition candidates');
+
+  // Transition into Year 3 (Month 24 -> Month 25): generates 1..3 unowned candidates
+  const settledY3 = processMonthlySettlement(
+    { ...y1, month: 24, cash: 9000, economyCycle: { phase: 'normal', monthsRemaining: 10, nextPhase: 'boom' } },
+    () => 0.5,
+  );
+  assert.equal(settledY3.month, 25);
+  const market = settledY3.acquisitionMarket ?? [];
+  assert.ok(market.length >= 1 && market.length <= 3, `Expected 1..3 M&A candidates, got ${market.length}`);
+  assert.ok(
+    market.every((c) => c.type !== 'media'),
+    'M&A market must only offer unowned business types',
+  );
+
+  const target = market[0];
+  const price = getAcquisitionPrice(target, 'normal');
+  assert.ok(price >= 1800, `Expected high-tier M&A price >= 1800万, got ${price}`);
+
+  // Step 1: Requesting acquisition queues it into approvalQueue — does NOT execute immediately
+  const queued = requestAcquisitionApproval({ ...settledY3, activeModal: null, eventQueue: [] }, target.id);
+  assert.equal(queued.businesses.length, 1, 'Requesting M&A must NOT add business before approval');
+  assert.equal(queued.cash, settledY3.cash, 'Requesting M&A must NOT deduct cash before approval');
+  const maItem = queued.approvalQueue.find((i) => i.kind === 'acquisition');
+  assert.ok(maItem, 'M&A item must be queued in approvalQueue');
+  assert.equal(maItem.acquisitionPreview?.price, price);
+  assert.equal(maItem.acquisitionPreview?.customers, target.customers);
+  assert.equal(maItem.acquisitionPreview?.estimatedMonthlyRevenue, target.estimatedMonthlyRevenue);
+
+  // Step 2: Approving in approvalQueue deducts cash and incorporates the target as a new BusinessUnit
+  const approveOpt = maItem.options.find((o) => Boolean(o.acquisitionOffer))!;
+  const afterBuy = resolveApprovalItem(queued, maItem.id, approveOpt.id);
+  assert.equal(afterBuy.businesses.length, 2, 'Approved M&A must add a new BusinessUnit');
+  assert.equal(afterBuy.cash, queued.cash - price, 'Approved M&A must deduct exact acquisition price');
+
+  const newBiz = afterBuy.businesses[1];
+  assert.equal(newBiz.type, target.type);
+  assert.equal(newBiz.name, target.targetName);
+  assert.equal(newBiz.customers, target.customers, 'Acquired business must carry over customers');
+  assert.equal(newBiz.members.length, target.members.length, 'Acquired business must carry over employees');
+  assert.equal(newBiz.acquiredViaMa, true);
+  assert.equal(newBiz.integrationMonthsLeft, target.integrationMonths);
+  assert.ok(
+    !(afterBuy.acquisitionMarket ?? []).some((c) => c.type === target.type),
+    'Acquired type must be removed from acquisition market',
+  );
+});
+
+test('M&A 2: Acquisition is blocked when all 4 business slots are full (both queueing and pre-queued approval)', () => {
+  let state = createInitialGameState('media', '満枠検証社', 'カイ', null, true);
+  state = { ...state, month: 30, cash: 25000 };
+  state = refreshAcquisitionMarket(state, () => 0.4);
+  const cand = state.acquisitionMarket![0];
+  assert.ok(cand, 'Candidate must exist while slots are open');
+
+  // Queue an acquisition while only 1 business exists
+  const queued = requestAcquisitionApproval(state, cand.id);
+  const maItem = queued.approvalQueue.find((i) => i.kind === 'acquisition')!;
+  assert.ok(maItem);
+
+  // Fill all 4 business slots before resolving the queued approval
+  let full = launchNewBusiness({ ...queued, month: 49, cash: 25000 }, 'saas');
+  full = launchNewBusiness({ ...full, month: 73, cash: 25000 }, 'food');
+  full = launchNewBusiness({ ...full, month: 97, cash: 25000 }, 'ec');
+  assert.equal(full.businesses.length, 4);
+  assert.equal(canAcquireAnyBusiness(full).ok, false, 'canAcquireAnyBusiness must be false at 4/4 businesses');
+
+  // Attempting to refresh market at 4/4 yields empty market
+  const refreshedFull = refreshAcquisitionMarket(full, () => 0.4);
+  assert.equal((refreshedFull.acquisitionMarket ?? []).length, 0);
+
+  // Attempting to approve the stale pre-queued M&A item at 4/4 must NOT add a 5th business or deduct cash
+  const cashBefore = full.cash;
+  const approveOpt = maItem.options.find((o) => Boolean(o.acquisitionOffer))!;
+  const afterAttempt = resolveApprovalItem(full, maItem.id, approveOpt.id);
+  assert.equal(afterAttempt.businesses.length, 4, 'Must NEVER exceed 4 businesses via M&A');
+  assert.equal(afterAttempt.cash, cashBefore, 'Blocked M&A approval must NOT deduct cash');
+});
+
+test('M&A 3: Economy cycle adjusts acquisition prices (Recession is cheaper than Normal, Boom is higher)', () => {
+  let state = createInitialGameState('media', '景気価格検証社', 'ハル', null, true);
+  state = refreshAcquisitionMarket({ ...state, month: 30, cash: 20000 }, () => 0.3);
+  const cand = state.acquisitionMarket![0];
+  assert.ok(cand);
+
+  const recessionPrice = getAcquisitionPrice(cand, 'recession');
+  const normalPrice = getAcquisitionPrice(cand, 'normal');
+  const boomPrice = getAcquisitionPrice(cand, 'boom');
+
+  assert.ok(
+    recessionPrice < normalPrice && normalPrice < boomPrice,
+    `Expected recession (${recessionPrice}) < normal (${normalPrice}) < boom (${boomPrice})`,
+  );
+  assert.equal(getAcquisitionEconomyMeta('recession').tone, 'bargain');
+  assert.equal(getAcquisitionEconomyMeta('boom').tone, 'premium');
+
+  // Queueing during recession locks in the discounted recession price and note
+  const recState: typeof state = {
+    ...state,
+    economyCycle: { phase: 'recession', monthsRemaining: 12, nextPhase: 'normal' },
+  };
+  const queuedRec = requestAcquisitionApproval(recState, cand.id);
+  const item = queuedRec.approvalQueue.find((i) => i.kind === 'acquisition')!;
+  assert.equal(item.costAmount, recessionPrice);
+  assert.equal(item.acquisitionPreview?.economyPhase, 'recession');
+  assert.ok(item.acquisitionPreview?.economyPriceNote.includes('不況'));
+});
+
+test('M&A 4: Post-merger integration (PMI) friction causes revenue/reputation instability, and immediate Business Director appointment accelerates stabilization 2x', () => {
+  let state = createInitialGameState('media', '統合摩擦検証社', 'レン', null, true);
+  state = {
+    ...state,
+    month: 30,
+    cash: 15000,
+    economyCycle: { phase: 'normal', monthsRemaining: 15, nextPhase: 'boom' },
+  };
+  state = refreshAcquisitionMarket(state, () => 0.25);
+  const cand = state.acquisitionMarket![0];
+  const queued = requestAcquisitionApproval(state, cand.id);
+  const maItem = queued.approvalQueue.find((i) => i.kind === 'acquisition')!;
+  const approveOpt = maItem.options.find((o) => Boolean(o.acquisitionOffer))!;
+  const acquiredState = resolveApprovalItem(queued, maItem.id, approveOpt.id);
+
+  const acqBiz = acquiredState.businesses[1];
+  const initialIntegration = acqBiz.integrationMonthsLeft ?? 0;
+  assert.ok(initialIntegration >= 4, `Expected >= 4 PMI months, got ${initialIntegration}`);
+
+  // 1. Acquired business is immediately eligible for Business Director appointment (no 12-month wait)
+  const maturity = getBusinessMaturity(acquiredState, acqBiz.id);
+  assert.equal(maturity?.eligible, true, 'Acquired business must be immediately eligible for a director');
+
+  // 2. Compare recurring revenue & month-end PMI progression WITHOUT director vs WITH director
+  const revWithoutDir = estimateBusinessRecurringRevenue(acqBiz, acquiredState);
+  const initialRep = acqBiz.reputation;
+
+  const afterMonthNoDir = processMonthlySettlement(
+    { ...acquiredState, activeModal: null, eventQueue: [] },
+    () => 0.99,
+  );
+  const bizNoDirAfter = afterMonthNoDir.businesses.find((b) => b.id === acqBiz.id)!;
+  assert.equal(
+    bizNoDirAfter.integrationMonthsLeft,
+    initialIntegration - 1,
+    'Without director, PMI integration decreases by 1 month per month',
+  );
+  assert.ok(
+    bizNoDirAfter.reputation < initialRep,
+    `Without director, PMI friction should cause minor reputation dip (${initialRep} -> ${bizNoDirAfter.reputation})`,
+  );
+
+  // Appoint one of the acquired business's own employees as Director immediately
+  const dirCandidate = acqBiz.members[0];
+  const withDirState = appointDirector(acquiredState, acqBiz.id, dirCandidate.id, 'conservative', 150);
+  const acqBizWithDir = withDirState.businesses.find((b) => b.id === acqBiz.id)!;
+  assert.equal(acqBizWithDir.director?.memberId, dirCandidate.id);
+
+  const pmiWithDir = getIntegrationStatus(acqBizWithDir);
+  assert.equal(pmiWithDir.hasDirector, true);
+  assert.equal(pmiWithDir.monthlyStep, 2);
+
+  const revWithDir = estimateBusinessRecurringRevenue(acqBizWithDir, withDirState);
+  assert.ok(
+    revWithDir > revWithoutDir,
+    `Director must soften PMI revenue instability (withDir=${revWithDir} > withoutDir=${revWithoutDir})`,
+  );
+
+  const afterMonthWithDir = processMonthlySettlement(
+    { ...withDirState, activeModal: null, eventQueue: [] },
+    () => 0.99,
+  );
+  const bizWithDirAfter = afterMonthWithDir.businesses.find((b) => b.id === acqBiz.id)!;
+  assert.equal(
+    bizWithDirAfter.integrationMonthsLeft,
+    Math.max(0, initialIntegration - 2),
+    'With director appointed, PMI integration must stabilize 2x faster (-2 months/month)',
+  );
+  assert.equal(
+    bizWithDirAfter.reputation,
+    initialRep,
+    'With director appointed, PMI reputation erosion must be prevented',
+  );
+});
+
+test('M&A 5: Legacy pre-M&A saves migrate without demotion, populate Year 3+ market, and preserve acquired units across export/import', () => {
+  const base = createInitialGameState('saas', '旧セーブ互換社', 'ユイ', null, true);
+  // Strip M&A fields to simulate a pre-M&A v8 save in Year 3
+  const legacyRaw = { ...base, month: 30, cash: 12000 } as Partial<typeof base>;
+  delete legacyRaw.acquisitionMarket;
+  delete legacyRaw.lastAcquisitionMarketRefreshMonth;
+
+  const migrated = migrateGameState(legacyRaw);
+  assert.equal(migrated.month, 30);
+  assert.equal(migrated.companyType, 'saas');
+  assert.equal(migrated.cash, 12000);
+  assert.ok(
+    (migrated.acquisitionMarket ?? []).length >= 1,
+    'Migrated Year 3+ save must automatically initialize M&A market candidates',
+  );
+
+  // Acquire one business and verify export -> import preserves acquiredViaMa & PMI countdown
+  const cand = migrated.acquisitionMarket![0];
+  const queued = requestAcquisitionApproval(migrated, cand.id);
+  const item = queued.approvalQueue.find((i) => i.kind === 'acquisition')!;
+  const afterBuy = resolveApprovalItem(queued, item.id, item.options[0].id);
+
+  const exported = exportSaveString(afterBuy);
+  const imported = importSaveString(exported);
+  assert.equal(imported.ok, true);
+  if (imported.ok) {
+    assert.equal(imported.state.businesses.length, 2);
+    assert.equal(imported.state.businesses[1].acquiredViaMa, true);
+    assert.equal(
+      imported.state.businesses[1].integrationMonthsLeft,
+      afterBuy.businesses[1].integrationMonthsLeft,
+    );
   }
 });
 

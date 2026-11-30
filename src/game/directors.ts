@@ -229,6 +229,20 @@ export function getBusinessMaturityStatus(
   const requiredRevenue = Math.round(cfg.growthRevenueTarget * 0.45);
   const monthlyRevenue = Math.max(biz.lastMonthRevenue, estimatedBizRecurringRev);
 
+  // 買収で組み込んだ事業は稼働実績を引き継ぐため、買収直後から即座に事業部長を任命可能
+  if (biz.acquiredViaMa) {
+    return {
+      eligible: true,
+      monthsOperated,
+      requiredMonths: 0,
+      customers: biz.customers,
+      requiredCustomers: 0,
+      monthlyRevenue,
+      requiredRevenue: 0,
+      unmetReasons: [],
+    };
+  }
+
   const unmetReasons: string[] = [];
   if (monthsOperated < requiredMonths) {
     unmetReasons.push(`運営期間 ${monthsOperated}/${requiredMonths}ヶ月（あと${requiredMonths - monthsOperated}ヶ月）`);

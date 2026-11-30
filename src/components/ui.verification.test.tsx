@@ -33,6 +33,8 @@ import {
   hireCandidate,
   launchNewBusiness,
   processMonthlySettlement,
+  refreshAcquisitionMarket,
+  requestAcquisitionApproval,
   requestBankLoanApproval,
   resolveApprovalItem,
   startProject,
@@ -752,6 +754,97 @@ test('UI Verification 10: SetupScreen enforces 1-step Media-first startup withou
     }),
   );
   assert.ok(gameOverHtml.includes('data-testid="share-x-gameover"'), 'GameOverModal must keep X share button intact');
+});
+
+test('UI Verification 11: PortfolioView M&A Market, ApprovalQueueModal M&A financial preview, PMI badges, and HelpModal M&A guide render accurately', () => {
+  let state = createInitialGameState('media', '買収UI検証社', 'ミナト', null, true);
+  state = {
+    ...state,
+    month: 30,
+    cash: 12000,
+    economyCycle: { phase: 'recession', monthsRemaining: 12, nextPhase: 'normal' },
+  };
+  state = refreshAcquisitionMarket(state, () => 0.35);
+  const cand = state.acquisitionMarket![0];
+  assert.ok(cand);
+
+  // 1. PortfolioView displays Acquisition Market with recession bargain badge & candidate card
+  const portfolioHtml = renderToStaticMarkup(
+    React.createElement(PortfolioView, {
+      state,
+      onClose: noop,
+      onSelectBusiness: noop,
+      onLaunchBusiness: noop,
+      onRequestAcquisition: noop,
+      onOpenApproval: noop,
+    }),
+  );
+  assert.ok(portfolioHtml.includes('data-testid="acquisition-market-section"'));
+  assert.ok(portfolioHtml.includes('買収市場（M&amp;A）'));
+  assert.ok(portfolioHtml.includes('不況の買い時'));
+  assert.ok(portfolioHtml.includes(cand.targetName));
+
+  // 2. ApprovalQueueModal displays M&A financial preview (price, cash, remaining cash, projected customers & revenue)
+  const queued = requestAcquisitionApproval(state, cand.id);
+  const approvalHtml = renderToStaticMarkup(
+    React.createElement(ApprovalQueueModal, {
+      state: queued,
+      initialTab: 'pending',
+      onClose: noop,
+      onResolveApproval: noop,
+      onDismissOutcome: noop,
+      onAppointDirector: noop,
+      onDismissDirector: noop,
+      onUpdateDirectorSettings: noop,
+      onLaunchBusiness: noop,
+      onSellBusiness: noop,
+      onOpenFinance: noop,
+    }),
+  );
+  assert.ok(approvalHtml.includes('data-testid="acquisition-approval-preview"'));
+  assert.ok(approvalHtml.includes('買収価格'));
+  assert.ok(approvalHtml.includes('手元現金'));
+  assert.ok(approvalHtml.includes('買収後残現金'));
+  assert.ok(approvalHtml.includes('見込み月商'));
+
+  // 3. After approving M&A, PortfolioView displays PMI badge & ApprovalQueueModal directors tab allows immediate appointment
+  const maItem = queued.approvalQueue.find((i) => i.kind === 'acquisition')!;
+  const afterBuy = resolveApprovalItem(queued, maItem.id, maItem.options[0].id);
+
+  const postPortfolioHtml = renderToStaticMarkup(
+    React.createElement(PortfolioView, {
+      state: afterBuy,
+      onClose: noop,
+      onSelectBusiness: noop,
+      onLaunchBusiness: noop,
+      onRequestAcquisition: noop,
+      onOpenApproval: noop,
+    }),
+  );
+  assert.ok(postPortfolioHtml.includes(`data-testid="pmi-badge-${cand.type}"`));
+  assert.ok(postPortfolioHtml.includes('統合調整中'));
+
+  const directorsHtml = renderToStaticMarkup(
+    React.createElement(ApprovalQueueModal, {
+      state: afterBuy,
+      initialTab: 'directors',
+      onClose: noop,
+      onResolveApproval: noop,
+      onDismissOutcome: noop,
+      onAppointDirector: noop,
+      onDismissDirector: noop,
+      onUpdateDirectorSettings: noop,
+      onLaunchBusiness: noop,
+      onSellBusiness: noop,
+      onOpenFinance: noop,
+    }),
+  );
+  assert.ok(directorsHtml.includes('買収事業！今すぐ事業部長を任命する'));
+
+  // 4. HelpModal includes M&A guidance card
+  const helpHtml = renderToStaticMarkup(React.createElement(HelpModal, { onClose: noop }));
+  assert.ok(helpHtml.includes('data-testid="help-ma-card"'));
+  assert.ok(helpHtml.includes('買収市場（M&amp;A）と統合摩擦（PMI）'));
 });
 
 

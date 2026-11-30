@@ -108,11 +108,63 @@ export interface BankLoanOffer {
   rejectReason?: string;
 }
 
+export interface AcquisitionMemberTemplate {
+  name: string;
+  role: MemberRole;
+  skill: number;
+  speed: number;
+  salary: number;
+  personality: PersonalityId;
+  bio: string;
+  appearance: PixelAppearance;
+}
+
+export interface AcquisitionCandidate {
+  id: string;
+  targetName: string;
+  originLabel: string;
+  type: CompanyTypeId;
+  customers: number;
+  reputation: number;
+  retentionRate: number;
+  estimatedMonthlyRevenue: number; // 万円/月（安定時・通常期の目安）
+  basePrice: number; // 万円（通常期基準価格）
+  integrationMonths: number; // 買収直後の統合摩擦期間（4〜5ヶ月）
+  initialProductName: string;
+  initialAxisAId: string;
+  initialAxisBId: string;
+  members: AcquisitionMemberTemplate[];
+  createdMonth: number;
+  expiresMonth: number;
+}
+
+export interface AcquisitionApprovalOffer {
+  candidate: AcquisitionCandidate;
+  finalPrice: number;
+  economyPhase: EconomyPhase;
+  economyPriceNote: string;
+}
+
+export interface AcquisitionApprovalPreview {
+  targetName: string;
+  originLabel: string;
+  type: CompanyTypeId;
+  price: number;
+  customers: number;
+  estimatedMonthlyRevenue: number;
+  reputation: number;
+  memberCount: number;
+  integrationMonths: number;
+  economyPhase: EconomyPhase;
+  economyPriceNote: string;
+}
+
 export type ApprovalItemKind =
   | 'large_investment'
   | 'company_crisis'
   | 'director_loyalty_crisis'
-  | 'bank_loan';
+  | 'bank_loan'
+  | 'acquisition';
 
 export interface ApprovalOption {
   id: string;
@@ -128,6 +180,7 @@ export interface ApprovalOption {
   directorLeave?: boolean;
   salaryRaise?: number;
   bankLoanOffer?: BankLoanOffer;
+  acquisitionOffer?: AcquisitionApprovalOffer;
   customerLossPct?: number; // 全社危機などで顧客が割合減少する場合 (e.g. 0.08 = -8%)
   outcomeText: string;
 }
@@ -144,6 +197,7 @@ export interface ApprovalQueueItem {
   urgency: 'high' | 'normal';
   createdMonth: number;
   reasonBadge: string;
+  acquisitionPreview?: AcquisitionApprovalPreview;
   options: ApprovalOption[];
 }
 
@@ -369,6 +423,10 @@ export interface BusinessUnit {
   weeklyAccruedCustomerDelta?: number;
   directorAutoRanMonth?: number;
   directorWeeklyActionWeek?: number;
+  // 買収（M&A）由来および統合摩擦（PMI）
+  acquiredViaMa?: boolean;
+  integrationMonthsLeft?: number;
+  integrationTotalMonths?: number;
 }
 
 export interface WeeklyProjectProgressItem {
@@ -694,4 +752,7 @@ export interface GameState {
   // Turn-based monthly deduplication guards (Phase 6B)
   lastApprovalGeneratedMonth?: number;
   monthlyEventIds?: string[];
+  // 買収市場（M&A）
+  acquisitionMarket?: AcquisitionCandidate[];
+  lastAcquisitionMarketRefreshMonth?: number;
 }
